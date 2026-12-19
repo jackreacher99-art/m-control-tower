@@ -1,5 +1,6 @@
 import base64
 import glob
+import hashlib
 import os
 import re
 import tempfile
@@ -57,8 +58,12 @@ BANNER_WORDS = {
 GENERIC_ICON_WORDS = {
     "products", "product", "fire", "dealer", "jackpot", "playing",
     "cards", "heart", "scroll", "down", "slot", "machine", "new",
-    "icon", "logo", "banner", "thumb", "menu", "nav",
+    "icon", "logo", "banner", "thumb", "menu", "nav", "egt", "evolution",
+    "pragmatic", "netent", "playtech", "live", "casino", "games", "game",
+    "cdn", "assets", "uploads", "images", "img", "webp", "jpg", "png",
 }
+
+LAST_AUDIT_SNAPSHOT = {}
 
 HTML_PAGE = """<!doctype html>
 <html lang="tr">
@@ -147,6 +152,12 @@ HTML_PAGE = """<!doctype html>
       background: #101520; border: 1px solid rgba(212,175,55,0.35);
       border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
     }
+    .ad-meta { display: flex; gap: 6px; flex-wrap: wrap; }
+    .pill {
+      font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(212,175,55,0.15); color: var(--gold-soft); border: 1px solid rgba(212,175,55,0.3);
+    }
+    .pill-bad { background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.4); }
     .ad-imgs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .ad-imgs img, .ad-placeholder {
       width: 100%; height: 120px; object-fit: cover; border-radius: 8px;
@@ -178,17 +189,18 @@ HTML_PAGE = """<!doctype html>
         </div>
         <div>
           <h1>M Control Tower — Sade Denetim &amp; Kreatif Afiş Koçu</h1>
-          <p class="sub">Teknik denetim, vitrin-banner önizlemeleri, reklam afiş iyileştirme fikirleri, SMS kontrolü ve E-Tablolar çıktısı.</p>
+          <p class="sub">Hatalı oyun adı &amp; görsel dedektifi, CSS/vitrin tarama, niş afiş revize motoru, değişenler farkı ve E-Tablolar çıktısı.</p>
         </div>
       </div>
       <div class="badges">
         <div class="badge" id="serperBadge">Dış Kontrol: Hazır</div>
+        <div class="badge" id="diffBadge">Değişenler: İlk Tarama</div>
         <div class="badge" id="aiBadge">Özet Dili: Sade Türkçe</div>
       </div>
     </div>
 
     <div class="inputs">
-      <input id="siteUrl" placeholder="Site URL (örn: https://ornek-site.com)">
+      <input id="siteUrl" value="https://maltcasino1757.com/tr" placeholder="Site URL (örn: https://maltcasino1757.com/tr)">
       <input id="smsEndpoint" placeholder="SMS/OTP Ucu (opsiyonel; boşsa sayfa taranır)">
       <input id="gameLimit" type="number" min="1" max="15" value="6" placeholder="Oyun testi (6)">
     </div>
@@ -200,19 +212,19 @@ HTML_PAGE = """<!doctype html>
     </div>
 
     <div class="status" id="status"></div>
-    <div class="headline" id="headlineBox">Denetim başlatıldığında ilk cümlede sitenin genel sağlık durumunu göreceksin.</div>
+    <div class="headline" id="headlineBox">Denetim başlatıldığında ilk cümlede sitenin genel sağlık durumunu ve değişenleri göreceksin.</div>
 
     <div class="cards">
       <div class="card"><div class="k">Genel Puan</div><div class="v v-ok" id="cScore">-</div></div>
       <div class="card"><div class="k">Çalışmayan Link</div><div class="v v-bad" id="cBroken">-</div></div>
       <div class="card"><div class="k">JS Menü (Normal)</div><div class="v v-warn" id="cSpa">-</div></div>
-      <div class="card"><div class="k">Kontrol Edilecek Kart</div><div class="v v-warn" id="cMismatch">-</div></div>
+      <div class="card"><div class="k">Ad/Görsel Uyumsuz</div><div class="v v-warn" id="cMismatch">-</div></div>
       <div class="card"><div class="k">Açılmayan Oyun</div><div class="v v-bad" id="cGameErr">-</div></div>
-      <div class="card"><div class="k">Afiş Önerisi</div><div class="v v-warn" id="cAds">-</div></div>
+      <div class="card"><div class="k">Afiş Revizesi</div><div class="v v-warn" id="cAds">-</div></div>
     </div>
 
     <div class="box">
-      <div class="box-h">Herkesin Anlayacağı Özet &amp; Öncelikli Adımlar</div>
+      <div class="box-h">Herkesin Anlayacağı Özet, Değişenler &amp; Öncelikli Adımlar</div>
       <div class="finding-list" id="findingsList"><div style="color:var(--muted);font-size:13px">Henüz tarama yapılmadı.</div></div>
     </div>
 
@@ -222,7 +234,7 @@ HTML_PAGE = """<!doctype html>
     </div>
 
     <div class="box">
-      <div class="box-h">Reklam Afiş Koçu — İyileştirme Fikirleri &amp; Örnek Varyantlar</div>
+      <div class="box-h">Reklam Afiş Koçu — Segmentli Revize Fikirleri &amp; Örnek Varyantlar</div>
       <div class="ad-grid" id="adGrid"><span style="color:var(--muted);font-size:13px">Tarama sonrası reklam/kampanya afişleri için alternatif yönlendirmeler burada listelenir.</span></div>
     </div>
 
@@ -247,7 +259,7 @@ HTML_PAGE = """<!doctype html>
       const game_limit = parseInt(document.getElementById("gameLimit").value || "6", 10);
       const status = document.getElementById("status");
       if (!url) { status.textContent = "Lütfen önce bir site adresi gir."; return; }
-      status.textContent = "Site, menüler, oyun açılışları, görseller ve reklam afişleri inceleniyor...";
+      status.textContent = "Oyun adları, görsel dosyaları, CSS vitrinleri ve reklam afişleri inceleniyor...";
       try {
         const res = await fetch("/api/inspect", {
           method: "POST",
@@ -263,6 +275,7 @@ HTML_PAGE = """<!doctype html>
         if (!res.ok) { status.textContent = "Hata: " + (d.error || "Tarama yapılamadı."); return; }
 
         document.getElementById("serperBadge").textContent = "Dış Kontrol: " + d.serper_status;
+        document.getElementById("diffBadge").textContent = "Değişenler: " + (d.diff_summary || "İlk Tarama");
         document.getElementById("aiBadge").textContent = "Özet: " + d.ai_mode;
         document.getElementById("headlineBox").textContent = d.headline;
         document.getElementById("cScore").textContent = d.score + "/100";
@@ -297,6 +310,10 @@ HTML_PAGE = """<!doctype html>
         document.getElementById("adGrid").innerHTML = ads.length
           ? ads.map((ad, idx) => `
               <div class="ad-card">
+                <div class="ad-meta">
+                  <span class="pill">${escapeHtml(ad.segment || "Kampanya")}</span>
+                  ${ad.issue_flag ? `<span class="pill pill-bad">${escapeHtml(ad.issue_flag)}</span>` : ""}
+                </div>
                 <div class="ad-imgs">
                   <img src="${escapeHtml(ad.image_url)}" alt="${escapeHtml(ad.title)}" onerror="this.style.opacity=0.2">
                   <div class="ad-placeholder" id="genBox_${idx}">Örnek görsel için aşağıdaki butona bas</div>
@@ -320,7 +337,7 @@ HTML_PAGE = """<!doctype html>
         lastManagerNote = d.manager_note || "";
         document.getElementById("managerNoteOut").textContent = lastManagerNote;
         document.getElementById("tsvOut").textContent = d.tsv;
-        status.textContent = `Tamamlandı (${d.elapsed_sec} sn) — SMS: ${d.sms_short}.`;
+        status.textContent = `Tamamlandı (${d.elapsed_sec} sn) — ${d.diff_summary || "İlk tarama"} — SMS: ${d.sms_short}.`;
       } catch (e) {
         status.textContent = "Bağlantı sorunu: " + e;
       }
@@ -381,39 +398,98 @@ HTML_PAGE = """<!doctype html>
 """
 
 
+def normalize_stem(text):
+    cleaned = re.sub(r"\.[a-z0-9]{2,5}$", "", (text or "").lower())
+    cleaned = re.sub(r"[-_]+", " ", cleaned)
+    cleaned = re.sub(r"\b[0-9a-f]{8,}\b", " ", cleaned)
+    return cleaned
+
+
 def tokens(text):
-    words = re.findall(r"[a-z0-9çğıöşü]+", (text or "").lower())
+    words = re.findall(r"[a-z0-9çğıöşü]+", normalize_stem(text))
     return {w for w in words if len(w) > 2 and w not in GENERIC_ICON_WORDS}
+
+
+def is_suspicious_title(title):
+    t = (title or "").strip()
+    if not t or len(t) < 2:
+        return True
+    if re.fullmatch(r"[\d\W_]+", t):
+        return True
+    if any(k in t.lower() for k in ("undefined", "null", "nan", "lorem", "test title")):
+        return True
+    return False
 
 
 def classify_card_kind(title, img_url):
     low = (title or "").lower()
     file_low = os.path.basename(urlparse(img_url or "").path).lower()
     if low in NAV_WORDS or any(w in low for w in BANNER_WORDS) or any(
-        k in file_low for k in ("banner", "promo", "cekilis", "yilbasi", "products-")
+        k in file_low for k in ("banner", "promo", "cekilis", "yilbasi", "products-", "slider")
     ):
         return "banner"
     return "game"
 
 
-def build_creative_ideas(title, img_url, width_hint=""):
+def detect_segment(title, kind):
+    low = (title or "").lower()
+    if any(w in low for w in ("sms", "güvenli", "guvenli", "giriş", "giris", "vip")):
+        return "Güven & Giriş"
+    if any(w in low for w in ("turnuva", "çekiliş", "cekilis", "yarışma", "yarisma", "bilet", "ödül", "odul")):
+        return "Turnuva / Bilet"
+    if any(w in low for w in ("bonus", "discount", "kripto", "qr", "yatırım", "yatirim", "hoş geldin", "rakeback")):
+        return "Yatırım / Bonus"
+    if kind == "banner":
+        return "Kampanya Vitrin"
+    return "Oyun Kartı"
+
+
+def build_creative_ideas(title, img_url, issue_flag="", width_hint=""):
     clean_title = (title or "Kampanya Afişi").strip()
     file_name = os.path.basename(urlparse(img_url or "").path) or "afis"
-    critique = (
-        f"'{clean_title}' görseli ({file_name}) kampanya/vitrin alanında yer alıyor; "
-        "ilk bakışta tek bir ana vaat, net kontrast ve mobil kadraj kontrolü güçlendirilebilir."
-    )
+    segment = detect_segment(clean_title, classify_card_kind(clean_title, img_url))
+
+    if issue_flag:
+        critique = (
+            f"'{clean_title}' kartında '{issue_flag}' tespit edildi ({file_name}). "
+            "Mevcut kimliği koruyup tek bir ana vaat, net kontrast ve temiz kadrajla yeniden kurgulanmalı."
+        )
+    else:
+        critique = (
+            f"'{clean_title}' ({segment}) görseli ({file_name}) vitrinde yer alıyor; "
+            "ikincil rozetleri azaltıp tek odak noktası ve mobil okunabilirlik güçlendirilebilir."
+        )
+
     concepts = [
-        "Koyu Altın Odak: Arka planı yumuşatıp ödül/kampanya başlığını altın çerçevede tek satıra topla.",
-        "Niş Farklılaştırma: Kalabalık rozetleri temizleyip sol/sağ kuralıyla karakter ve CTA butonunu ayır.",
-        "Mobil Dikey Varyant: Kenarlardaki küçük yazıları kaldırıp dikey kartlarda okunabilirliği büyüt.",
+        "Koyu Altın Odak: Arka planı yumuşatıp ana başlığı altın çerçevede tek satıra topla; alt rozetleri kaldır.",
+        "Niş Farklılaştırma: Sol/sağ dengeyle görsel özneyi ayır, tek yüksek kontrastlı CTA alanı bırak.",
+        "Mobil Dikey Varyant: Kenarlardaki küçük şart metinlerini kırpıp dikey kartlarda başlığı büyüt.",
     ]
     prompt = (
-        f"Premium dark-gold promotional banner inspired by '{clean_title}' ({width_hint or 'wide ad'}), "
-        "keep the core campaign theme but avoid exact copy, sharp typography, high contrast CTA badge, "
-        "clean studio lighting, no clutter."
+        f"Premium dark-gold {segment.lower()} promotional banner inspired by '{clean_title}' ({width_hint or 'wide ad'}), "
+        "single headline zone, no secondary badges, no clutter, sharp typography, high contrast gold CTA, "
+        "studio lighting, avoid exact copy."
     )
-    return critique, concepts, prompt
+    return segment, critique, concepts, prompt
+
+
+def extract_css_bg_urls(soup, base_url):
+    found = []
+    seen = set()
+    for el in soup.select("[style*='background']")[:80]:
+        style = el.get("style") or ""
+        m = re.search(r"""url\(\s*['"]?([^'")]+)['"]?\s*\)""", style, re.I)
+        if not m:
+            continue
+        raw = m.group(1).strip()
+        if raw.startswith("data:image/gif") or not raw:
+            continue
+        full = urljoin(base_url, raw)
+        if full.startswith(("http://", "https://")) and full not in seen:
+            seen.add(full)
+            title = re.sub(r"\s+", " ", el.get_text(" ", strip=True))[:55] or "CSS Vitrin Afişi"
+            found.append((title, full))
+    return found[:12]
 
 
 def probe_url(u, timeout=3.5):
@@ -527,7 +603,7 @@ def build_human_summary(payload, findings, serper_notes):
     base_lines = [
         f"• Site: {payload['url']} — Genel puan: {payload['score']}/100",
         f"• Çalışmayan link: {payload['counts']['real_broken_links']} | JS menü (normal): {payload['counts']['spa_buttons']}",
-        f"• Açılmayan oyun: {payload['counts']['broken_games']} | Görsel/başlık kontrolü: {payload['counts']['mismatched_games']}",
+        f"• Açılmayan oyun: {payload['counts']['broken_games']} | Ad/görsel uyumsuz: {payload['counts']['mismatched_games']}",
         f"• SMS: {payload['sms_short']} ({payload['sms_detail']})",
     ]
     if serper_notes:
@@ -536,7 +612,6 @@ def build_human_summary(payload, findings, serper_notes):
     prompt_txt = "\n".join(f"- {f['title']}: {f['detail']}" for f in findings[:8])
     sys_msg = "Teknik terim kullanmadan, Türkçe 3 kısa maddeyle site durumunu ve yapılacakları özetle:\n" + prompt_txt
 
-    # 1. OpenRouter (varsa)
     or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if or_key:
         model = os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o").strip()
@@ -552,7 +627,6 @@ def build_human_summary(payload, findings, serper_notes):
         except Exception:
             pass
 
-    # 2. Pollinations OpenAI-compatible text endpoint (varsa)
     poll_key = (os.environ.get("POLLINATIONS_API_KEY") or os.environ.get("POLLINATIONS_KEY") or "").strip()
     poll_text_model = (os.environ.get("POLLINATIONS_TEXT_MODEL") or "openai/gpt-5.4-nano").strip()
     if poll_key:
@@ -604,15 +678,6 @@ def _generate_with_magic_hour_sdk(title, prompt):
             val = getattr(res, attr, None)
             if isinstance(val, str) and val.startswith(("http://", "https://")):
                 return val
-        outputs = getattr(res, "outputs", None) or getattr(res, "downloads", None)
-        if isinstance(outputs, list) and outputs:
-            first = outputs[0]
-            if isinstance(first, str) and first.startswith(("http://", "https://")):
-                return first
-            if isinstance(first, dict):
-                for key in ("url", "image_url", "output_url"):
-                    if isinstance(first.get(key), str) and first[key].startswith(("http://", "https://")):
-                        return first[key]
     return ""
 
 
@@ -620,14 +685,11 @@ def _generate_with_pollinations(prompt):
     poll_key = (os.environ.get("POLLINATIONS_API_KEY") or os.environ.get("POLLINATIONS_KEY") or "").strip()
     poll_model = (os.environ.get("POLLINATIONS_IMAGE_MODEL") or "flux").strip()
     encoded = quote(prompt, safe="")
-    params = {"model": poll_model, "width": 1024, "height": 576, "nologo": "true"}
-
-    # 1. Key ile gen.pollinations.ai/image/{prompt}
     if poll_key:
         try:
             r = requests.get(
                 f"https://gen.pollinations.ai/image/{encoded}",
-                params=params,
+                params={"model": poll_model, "width": 1024, "height": 576, "nologo": "true"},
                 headers={"Authorization": f"Bearer {poll_key}", **HEADERS},
                 timeout=35,
             )
@@ -638,13 +700,10 @@ def _generate_with_pollinations(prompt):
                     return f"data:{ctype};base64,{b64}", f"Pollinations gen ({poll_model})"
         except Exception:
             pass
-
-    # 2. Anahtarsız klasik fallback (image.pollinations.ai)
     try:
-        classic_params = {"width": 768, "height": 768, "nologo": "true"}
         r = requests.get(
             f"https://image.pollinations.ai/prompt/{encoded}",
-            params=classic_params,
+            params={"width": 768, "height": 768, "nologo": "true"},
             headers=HEADERS,
             timeout=35,
         )
@@ -655,8 +714,32 @@ def _generate_with_pollinations(prompt):
                 return f"data:{ctype};base64,{b64}", "Pollinations Classic"
     except Exception:
         pass
-
     return "", ""
+
+
+def compute_diff(host, current_cards, current_broken_games, current_creative_titles):
+    prev = LAST_AUDIT_SNAPSHOT.get(host)
+    curr_sig = {
+        "cards": {hashlib.sha1(f"{t}|{img}".encode("utf-8")).hexdigest() for t, img in current_cards},
+        "broken_games": set(current_broken_games),
+        "creative": set(current_creative_titles),
+    }
+    LAST_AUDIT_SNAPSHOT[host] = curr_sig
+    if not prev:
+        return "İlk Tarama", []
+    new_cards = len(curr_sig["cards"] - prev["cards"])
+    new_broken = sorted(curr_sig["broken_games"] - prev["broken_games"])
+    new_ads = sorted(curr_sig["creative"] - prev["creative"])
+    notes = []
+    if new_cards:
+        notes.append(f"{new_cards} yeni/değişen kart görseli")
+    if new_broken:
+        notes.append(f"yeni açılmayan oyun: {', '.join(new_broken[:3])}")
+    if new_ads:
+        notes.append(f"yeni afiş revizesi: {', '.join(new_ads[:3])}")
+    if not notes:
+        return "Değişiklik Yok", []
+    return " | ".join(notes), notes
 
 
 @app.route("/")
@@ -673,12 +756,7 @@ def api_creative_variant():
     if not prompt:
         return jsonify({"error": "Prompt eksik."}), 400
 
-    # 1. Pollinations gen.pollinations.ai (anahtarlı) + Classic fallback
-    poll_img, poll_src = _generate_with_pollinations(prompt)
-    if poll_img:
-        return jsonify({"image_data_or_url": poll_img, "source": poll_src})
-
-    # 2. Magic Hour Resmi SDK (varsa)
+    # 1. Magic Hour Resmi SDK (varsa)
     try:
         mh_img = _generate_with_magic_hour_sdk(title, prompt)
         if mh_img:
@@ -686,6 +764,11 @@ def api_creative_variant():
             return jsonify({"image_data_or_url": mh_img, "source": f"Magic Hour SDK ({mh_model})"})
     except Exception:
         pass
+
+    # 2. Pollinations gen.pollinations.ai + Classic fallback
+    poll_img, poll_src = _generate_with_pollinations(prompt)
+    if poll_img:
+        return jsonify({"image_data_or_url": poll_img, "source": poll_src})
 
     # 3. OpenRouter (varsa)
     or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -741,7 +824,7 @@ def api_creative_variant():
     if shot_api and image_url:
         return jsonify({"image_data_or_url": shot_api.replace("{url}", quote(image_url, safe="")), "source": "Snapshot"})
 
-    # 6. Serper Images fallback (benzer/ilham görseli)
+    # 6. Serper Images fallback
     serper_key = os.environ.get("SERPER_API_KEY", "").strip()
     if serper_key:
         try:
@@ -847,6 +930,12 @@ def api_inspect():
             g_url = ""
         card_records.append((title, provider, bool(img), full_img, g_url))
 
+    # CSS arka plan görsellerini de vitrin kartı olarak ekle
+    for css_title, css_img in extract_css_bg_urls(soup, page.url):
+        if css_title not in seen_games:
+            seen_games.add(css_title)
+            card_records.append((css_title, "CSS Vitrin", True, css_img, ""))
+
     img_urls = sorted({r[3] for r in card_records if r[3]})[:35]
     img_status = {}
     if img_urls and (time.monotonic() - started) < max_seconds - 5:
@@ -864,14 +953,23 @@ def api_inspect():
     seen_creative = set()
     for title, provider, has_img, full_img, g_url in card_records:
         kind = classify_card_kind(title, full_img)
+        issue_flag = ""
         mismatch = False
+
+        if is_suspicious_title(title) and kind == "game":
+            issue_flag = "Hatalı Oyun Adı"
+            mismatch = True
+            review_cards.append((title, provider, "Kart başlığı boş veya bozuk görünüyor."))
+
         if not has_img or not full_img:
             if kind == "game":
                 missing_images.append((title, provider, "kart görseli eksik"))
+                issue_flag = issue_flag or "Görsel Eksik"
         else:
             code = img_status.get(full_img, 200)
             if code == 0 or code >= 400:
                 missing_images.append((title, provider, f"görsel yüklenemedi (kod {code})"))
+                issue_flag = issue_flag or f"Görsel Hata ({code})"
             else:
                 file_name = os.path.basename(urlparse(full_img).path)
                 file_toks, title_toks = tokens(file_name), tokens(title)
@@ -883,17 +981,20 @@ def api_inspect():
                     and not (title_toks & file_toks)
                 ):
                     mismatch = True
+                    issue_flag = issue_flag or "Ad-Görsel Uyuşmazlığı"
                     review_cards.append((title, provider, f"Kartta '{title}' yazıyor, görsel dosyası '{file_name}' görünüyor."))
-                if (kind == "banner" or mismatch) and full_img not in seen_creative and len(creative_ideas) < 6:
+
+                if (kind == "banner" or mismatch) and full_img not in seen_creative and len(creative_ideas) < 8:
                     seen_creative.add(full_img)
-                    critique, concepts, prompt = build_creative_ideas(title, full_img)
+                    segment, critique, concepts, prompt = build_creative_ideas(title, full_img, issue_flag=issue_flag)
                     creative_ideas.append({
-                        "title": title, "image_url": full_img,
-                        "critique": critique, "concepts": concepts, "prompt": prompt,
+                        "title": title, "segment": segment, "issue_flag": issue_flag,
+                        "image_url": full_img, "critique": critique,
+                        "concepts": concepts, "prompt": prompt,
                     })
                     if len(screenshots) < 12:
                         screenshots.append({
-                            "kind": "Kampanya / Afiş" if kind == "banner" else "Görsel-Ad Kontrolü",
+                            "kind": issue_flag or ("Kampanya / Afiş" if kind == "banner" else "Görsel-Ad Kontrolü"),
                             "title": title,
                             "image_url": full_img,
                             "reason": f"Kartta '{title}' görünüyor; dosya '{file_name}' ile görsel kontrolü önerilir.",
@@ -927,8 +1028,16 @@ def api_inspect():
         for p, st in provider_stats.items() if st["failed"] > 0
     ]
 
+    host = urlparse(page.url).netloc
+    diff_summary, diff_notes = compute_diff(
+        host,
+        [(r[0], r[3]) for r in card_records],
+        [g for g, _, _ in broken_games],
+        [ad["title"] for ad in creative_ideas],
+    )
+
     sms_short, sms_detail = check_sms(soup, page.text, page.url, sms_ep)
-    serper_status, serper_notes = run_serper(urlparse(page.url).netloc, failing_providers)
+    serper_status, serper_notes = run_serper(host, failing_providers)
 
     penalty = min(
         80,
@@ -938,6 +1047,12 @@ def api_inspect():
     score = max(0, 100 - penalty)
 
     findings = []
+    if diff_notes:
+        findings.append({
+            "level": "info", "tag": "Değişenler", "title": "Önceki taramaya göre yenilenen alanlar",
+            "detail": " • " + " | ".join(diff_notes),
+            "action": "Yeni eklenen kart ve afiş varyantlarını onay kuyruğuna alın.",
+        })
     if real_broken_links:
         findings.append({
             "level": "crit", "tag": "Kritik", "title": f"{len(real_broken_links)} bağlantı açılmıyor",
@@ -950,11 +1065,17 @@ def api_inspect():
             "detail": ", ".join(f"{g} ({r})" for g, _, r in broken_games[:4]),
             "action": "İlgili sağlayıcıyı kontrol edin ve yedek masaya yönlendirin.",
         })
+    if review_cards:
+        findings.append({
+            "level": "", "tag": "Ad/Görsel", "title": f"{len(review_cards)} kartta ad veya görsel kontrolü gerekiyor",
+            "detail": ", ".join(f"{g}: {d}" for g, _, d in review_cards[:3]),
+            "action": "Hatalı oyun başlığı veya görsel dosyası eşleşmesini vitrin verisinde düzeltin.",
+        })
     if creative_ideas:
         findings.append({
-            "level": "", "tag": "Kreatif", "title": f"{len(creative_ideas)} kampanya/afiş görseli için iyileştirme hazır",
-            "detail": f"Örnek: '{creative_ideas[0]['title']}' için koyu-altın odak ve mobil varyant önerileri oluşturuldu.",
-            "action": "Afiş Koçu kutusundan alternatif fikirleri ve örnek görsel promptlarını inceleyin.",
+            "level": "", "tag": "Kreatif", "title": f"{len(creative_ideas)} kampanya/afiş için revize önerisi hazır",
+            "detail": f"Örnek: '{creative_ideas[0]['title']}' ({creative_ideas[0]['segment']}) için koyu-altın odak ve mobil varyant üretildi.",
+            "action": "Afiş Koçu kartlarından tek tıkla örnek varyant oluşturun.",
         })
     findings.append({
         "level": "info" if "AÇIK" in sms_short else "", "tag": "SMS",
@@ -970,18 +1091,17 @@ def api_inspect():
     })
 
     headline = (
-        f"Genel görünüm iyi ({score}/100): kırık link yok, {len(spa_buttons)} JS menü normal çalışıyor; "
-        f"{len(screenshots)} görsel önizlemesi ve {len(creative_ideas)} afiş önerisi hazır."
+        f"Genel görünüm iyi ({score}/100): {len(screenshots)} önizleme, {len(creative_ideas)} afiş revizesi; değişenler: {diff_summary}."
         if not real_broken_links and not broken_games
-        else f"Dikkat ({score}/100): {len(real_broken_links)} kırık link ve {len(broken_games)} açılmayan oyun tespit edildi."
+        else f"Dikkat ({score}/100): {len(real_broken_links)} kırık link, {len(broken_games)} açılmayan oyun; değişenler: {diff_summary}."
     )
 
     manager_note = "\n".join([
-        f"Durum Raporu — {urlparse(page.url).netloc}",
+        f"Durum Raporu — {host}",
         headline,
         f"SMS Ucu: {sms_short}",
         f"Dış Durum Kontrolü: {serper_status}",
-        f"Önizleme Kartı: {len(screenshots)} | Afiş Önerisi: {len(creative_ideas)}",
+        f"Önizleme Kartı: {len(screenshots)} | Afiş Revizesi: {len(creative_ideas)}",
     ])
 
     tsv_rows = ["Önem\tAlan\tBaşlık\tKısa Açıklama\tÖnerilen Adım"]
@@ -991,11 +1111,11 @@ def api_inspect():
     for g, p, det in missing_images[:25]:
         tsv_rows.append(f"Orta\tGörsel\t{g}\t{det} ({p})\tYeni görsel yükle")
     for g, p, det in review_cards[:25]:
-        tsv_rows.append(f"Düşük\tVitrin\t{g}\t{det}\tGörseli gözle kontrol et")
+        tsv_rows.append(f"Düşük\tVitrin\t{g}\t{det}\tGörseli ve oyun adını kontrol et")
     for g, p, det in broken_games[:25]:
         tsv_rows.append(f"Yüksek\tOyun\t{g}\t{det} ({p})\tSağlayıcıyı kontrol et")
     for ad in creative_ideas:
-        tsv_rows.append(f"Fikir\tAfiş Koçu\t{ad['title']}\t{ad['concepts'][0]}\t{ad['prompt']}")
+        tsv_rows.append(f"Fikir\t{ad['segment']}\t{ad['title']}\t{ad['issue_flag'] or ad['concepts'][0]}\t{ad['prompt']}")
 
     counts = {
         "real_broken_links": len(real_broken_links),
@@ -1008,8 +1128,8 @@ def api_inspect():
     payload = {
         "url": page.url, "score": score, "counts": counts,
         "sms_short": sms_short, "sms_detail": sms_detail,
-        "serper_status": serper_status, "headline": headline,
-        "findings": findings, "screenshots": screenshots,
+        "serper_status": serper_status, "diff_summary": diff_summary,
+        "headline": headline, "findings": findings, "screenshots": screenshots,
         "creative_ideas": creative_ideas,
         "manager_note": manager_note, "tsv": "\n".join(tsv_rows),
         "elapsed_sec": round(time.monotonic() - started, 2),
