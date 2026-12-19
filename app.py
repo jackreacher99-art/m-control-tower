@@ -59,7 +59,7 @@ GENERIC_ICON_WORDS = {
 
 LAST_AUDIT_SNAPSHOT = {}
 
-HTML_PAGE = """<!doctype html>
+HTML_PAGE = r"""<!doctype html>
 <html lang="tr">
 <head>
   <meta charset="utf-8">
@@ -206,9 +206,9 @@ HTML_PAGE = """<!doctype html>
     </div>
 
     <div class="actions">
-      <button class="btn-gold" onclick="runAudit()">Denetimi Başlat</button>
-      <button class="btn-ok" onclick="copyBox('tsvOut')">TSV Kopyala</button>
-      <button class="btn-ghost" onclick="copyManagerNote()">Yönetici Notu Kopyala</button>
+      <button type="button" id="btnAudit" class="btn-gold">Denetimi Başlat</button>
+      <button type="button" id="btnTsv" class="btn-ok">TSV Kopyala</button>
+      <button type="button" id="btnNote" class="btn-ghost">Yönetici Notu Kopyala</button>
     </div>
 
     <div class="status" id="status"></div>
@@ -217,16 +217,16 @@ HTML_PAGE = """<!doctype html>
     <div class="box">
       <div class="box-h">Görsel Yapıştır / Yükle — Dinamik Oto-Prompt Motoru (EN)</div>
       <div class="studio-grid">
-        <div class="dropzone" id="dropZone" onclick="document.getElementById('studioFile').click()">
+        <div class="dropzone" id="dropZone">
           <img id="studioPreview" alt="Önizleme">
           <div id="dropLabel" style="font-size:13px;color:var(--gold-soft);font-weight:700">Ctrl+V Yapıştır, Sürükle veya Seç</div>
           <div style="font-size:11.5px;color:var(--muted);margin-top:4px" id="studioMeta">Oran ve renk tonu otomatik algılanır</div>
-          <input id="studioFile" type="file" accept="image/*" style="display:none" onchange="onFileSelected(this.files[0])">
+          <input id="studioFile" type="file" accept="image/*" style="display:none">
         </div>
         <div class="studio-controls">
           <div class="studio-row">
             <input id="studioTitle" placeholder="Konu / Başlık (örn: Gemini23 veya Slot Turnuvası)">
-            <select id="promptMode" onchange="autoGeneratePrompt()">
+            <select id="promptMode">
               <option value="icon_3d">3D İkon Yükseltme (Revize)</option>
               <option value="reimagine_img2img">Görsel Revize (Kimlik Korumalı)</option>
               <option value="banner_16_9">Kampanya Afişi (16:9)</option>
@@ -234,7 +234,7 @@ HTML_PAGE = """<!doctype html>
               <option value="vitrin_fix">Ad/Versiyon Temiz Vitrin</option>
               <option value="key_visual">Key Visual / Turnuva</option>
             </select>
-            <select id="promptQuality" onchange="autoGeneratePrompt()">
+            <select id="promptQuality">
               <option value="ultra">Ultra Premium</option>
               <option value="editorial">Editorial Clean</option>
               <option value="kinetic">High-Impact Kinetic</option>
@@ -243,9 +243,9 @@ HTML_PAGE = """<!doctype html>
           <textarea id="studioPrompt" placeholder="Görsel veya konu girdiğinde dış modele atılacak İngilizce prompt burada oluşur..."></textarea>
           <div class="ad-src" id="studioSrc"></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn-ghost btn-mini" onclick="autoGeneratePrompt()">Prompt Yenile</button>
-            <button class="btn-gold btn-mini" onclick="copyStudioPrompt()">Promptu Kopyala</button>
-            <button class="btn-ghost btn-mini" onclick="generateStudioVariant()">Örnek Görsel Üret</button>
+            <button type="button" id="btnRefreshPrompt" class="btn-ghost btn-mini">Prompt Yenile</button>
+            <button type="button" id="btnCopyPrompt" class="btn-gold btn-mini">Promptu Kopyala</button>
+            <button type="button" id="btnGenStudio" class="btn-ghost btn-mini">Örnek Görsel Üret</button>
           </div>
           <div id="studioResult"></div>
         </div>
@@ -292,22 +292,25 @@ HTML_PAGE = """<!doctype html>
     let studioImageData = "";
     let studioAspectHint = "16:9";
     let studioToneHint = "obsidian-gold";
+    let lastIcons = [];
+    let lastAds = [];
 
-    (function initPasteAndDrop() {
-      const dz = document.getElementById("dropZone");
-      window.addEventListener("paste", (e) => {
-        const items = (e.clipboardData && e.clipboardData.items) || [];
-        for (const it of items) {
-          if (it.type && it.type.startsWith("image/")) { onFileSelected(it.getAsFile()); break; }
-        }
-      });
-      ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("drag"); }));
-      ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("drag"); }));
-      dz.addEventListener("drop", e => {
-        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-        if (f && f.type.startsWith("image/")) onFileSelected(f);
-      });
-    })();
+    function setStatus(msg) {
+      const el = document.getElementById("status");
+      if (el) el.textContent = msg;
+    }
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[m]));
+    }
+
+    function copyTextSafe(txt, label) {
+      if (!txt) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).catch(() => {});
+      }
+      setStatus(label || "Kopyalandı.");
+    }
 
     function detectToneFromImage(img) {
       try {
@@ -374,13 +377,6 @@ HTML_PAGE = """<!doctype html>
       }
     }
 
-    function copyStudioPrompt() {
-      const txt = document.getElementById("studioPrompt").value.trim();
-      if (!txt) return;
-      navigator.clipboard.writeText(txt);
-      document.getElementById("status").textContent = "İngilizce prompt panoya kopyalandı.";
-    }
-
     async function generateStudioVariant() {
       const title = document.getElementById("studioTitle").value.trim() || "Studio Asset";
       const prompt = document.getElementById("studioPrompt").value.trim();
@@ -407,18 +403,19 @@ HTML_PAGE = """<!doctype html>
         }
         resBox.innerHTML = `<img src="${escapeHtml(d.image_data_or_url)}" alt="Varyant" style="width:100%;max-height:190px;object-fit:contain;background:#06070a;border-radius:8px;border:1px solid rgba(212,175,55,0.45)">`;
         if (d.source) srcEl.textContent = "Kaynak: " + d.source;
-      } catch (_) {
-        resBox.innerHTML = "<div class='ad-src'>Varyant isteği başarısız.</div>";
+      } catch (e) {
+        resBox.innerHTML = `<div class='ad-src'>Varyant isteği başarısız: ${escapeHtml(e)}</div>`;
       }
     }
 
     async function runAudit() {
+      const btn = document.getElementById("btnAudit");
       const url = document.getElementById("siteUrl").value.trim();
       const sms_endpoint = document.getElementById("smsEndpoint").value.trim();
       const game_limit = parseInt(document.getElementById("gameLimit").value || "6", 10);
-      const status = document.getElementById("status");
-      if (!url) { status.textContent = "Site adresi gir."; return; }
-      status.textContent = "Taranıyor...";
+      if (!url) { setStatus("Site adresi gir."); return; }
+      btn.disabled = true;
+      setStatus("Taranıyor...");
       try {
         const res = await fetch("/api/inspect", {
           method: "POST",
@@ -428,11 +425,11 @@ HTML_PAGE = """<!doctype html>
         const raw = await res.text();
         let d;
         try { d = JSON.parse(raw); } catch (_) {
-          status.textContent = `Sunucu JSON döndürmedi (HTTP ${res.status}).`;
+          setStatus(`Sunucu JSON döndürmedi (HTTP ${res.status}).`);
           return;
         }
         if (!res.ok) {
-          status.textContent = "Hata: " + (d.error || `HTTP ${res.status}`);
+          setStatus("Hata: " + (d.error || `HTTP ${res.status}`));
           return;
         }
 
@@ -445,91 +442,126 @@ HTML_PAGE = """<!doctype html>
         document.getElementById("cMismatch").textContent = (d.counts && d.counts.mismatched_games) ?? 0;
         document.getElementById("cGameErr").textContent = (d.counts && d.counts.broken_games) ?? 0;
 
-        window.__lastIcons = d.icons || [];
-        document.getElementById("iconGrid").innerHTML = window.__lastIcons.length
-          ? window.__lastIcons.map((ic, idx) => `
-              <div class="icon-card">
-                <div class="icon-preview-row">
-                  <div class="icon-box">${ic.image_url ? `<img src="${escapeHtml(ic.image_url)}" alt="${escapeHtml(ic.name)}">` : `<span class="pill">SVG</span>`}</div>
-                  <div>
-                    <span class="pill">${escapeHtml(ic.source_type)}</span>
-                    <div style="font-weight:700;font-size:13.5px;color:#f3d678;margin-top:4px">${escapeHtml(ic.name)}</div>
-                  </div>
-                </div>
-                <div class="ad-prompt">${escapeHtml(ic.icon_prompt)}</div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap">
-                  <button class="btn-ghost btn-mini" onclick="loadIconToStudio(${idx})">Stüdyoya Al</button>
-                  <button class="btn-gold btn-mini" onclick="copyRaw('${escapeJs(ic.icon_prompt)}')">Promptu Kopyala</button>
+        lastIcons = d.icons || [];
+        const iconGrid = document.getElementById("iconGrid");
+        iconGrid.innerHTML = "";
+        if (!lastIcons.length) {
+          iconGrid.innerHTML = "<span style='color:var(--muted);font-size:13px'>İkon bulunamadı.</span>";
+        } else {
+          lastIcons.forEach((ic, idx) => {
+            const card = document.createElement("div");
+            card.className = "icon-card";
+            card.innerHTML = `
+              <div class="icon-preview-row">
+                <div class="icon-box">${ic.image_url ? `<img src="${escapeHtml(ic.image_url)}" alt="${escapeHtml(ic.name)}">` : `<span class="pill">SVG</span>`}</div>
+                <div>
+                  <span class="pill">${escapeHtml(ic.source_type)}</span>
+                  <div style="font-weight:700;font-size:13.5px;color:#f3d678;margin-top:4px">${escapeHtml(ic.name)}</div>
                 </div>
               </div>
-            `).join("")
-          : "<span style='color:var(--muted);font-size:13px'>İkon bulunamadı.</span>";
+              <div class="ad-prompt">${escapeHtml(ic.icon_prompt)}</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="button" class="btn-ghost btn-mini js-load-icon">Stüdyoya Al</button>
+                <button type="button" class="btn-gold btn-mini js-copy-icon">Promptu Kopyala</button>
+              </div>
+            `;
+            card.querySelector(".js-load-icon").addEventListener("click", () => {
+              document.getElementById("studioTitle").value = ic.name;
+              document.getElementById("promptMode").value = "icon_3d";
+              if (ic.image_url) {
+                studioImageData = ic.image_url;
+                const img = document.getElementById("studioPreview");
+                img.src = ic.image_url;
+                img.style.display = "block";
+              }
+              document.getElementById("studioPrompt").value = ic.icon_prompt;
+              setStatus(`"${ic.name}" stüdyoya aktarıldı.`);
+            });
+            card.querySelector(".js-copy-icon").addEventListener("click", () => {
+              copyTextSafe(ic.icon_prompt, "İngilizce ikon promptu kopyalandı.");
+            });
+            iconGrid.appendChild(card);
+          });
+        }
 
         document.getElementById("findingsList").innerHTML = (d.findings || []).map(f => `
-          <div class="finding ${f.level}">
+          <div class="finding ${escapeHtml(f.level)}">
             <div class="finding-top"><span>${escapeHtml(f.title)}</span><span>${escapeHtml(f.tag)}</span></div>
             <div class="finding-desc">${escapeHtml(f.detail)}</div>
             <div class="finding-act">Yapılacak: ${escapeHtml(f.action)}</div>
           </div>
         `).join("");
 
-        document.getElementById("adGrid").innerHTML = (d.creative_ideas || []).length
-          ? (d.creative_ideas || []).map(ad => `
-              <div class="ad-card">
-                <div style="display:flex;gap:6px;flex-wrap:wrap">
-                  <span class="pill">${escapeHtml(ad.segment)}</span>
-                  ${ad.issue_flag ? `<span class="pill pill-bad">${escapeHtml(ad.issue_flag)}</span>` : ""}
-                </div>
-                <div style="font-weight:700;font-size:13.5px;color:#f3d678">${escapeHtml(ad.title)}</div>
-                <div class="ad-prompt">${escapeHtml(ad.prompt)}</div>
-                <button class="btn-gold btn-mini" onclick="copyRaw('${escapeJs(ad.prompt)}')">Promptu Kopyala</button>
+        lastAds = d.creative_ideas || [];
+        const adGrid = document.getElementById("adGrid");
+        adGrid.innerHTML = "";
+        if (!lastAds.length) {
+          adGrid.innerHTML = "<span style='color:var(--muted);font-size:13px'>Revize kartı çıkmadı.</span>";
+        } else {
+          lastAds.forEach(ad => {
+            const card = document.createElement("div");
+            card.className = "ad-card";
+            card.innerHTML = `
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <span class="pill">${escapeHtml(ad.segment)}</span>
+                ${ad.issue_flag ? `<span class="pill pill-bad">${escapeHtml(ad.issue_flag)}</span>` : ""}
               </div>
-            `).join("")
-          : "<span style='color:var(--muted);font-size:13px'>Revize kartı çıkmadı.</span>";
+              <div style="font-weight:700;font-size:13.5px;color:#f3d678">${escapeHtml(ad.title)}</div>
+              <div class="ad-prompt">${escapeHtml(ad.prompt)}</div>
+              <button type="button" class="btn-gold btn-mini js-copy-ad">Promptu Kopyala</button>
+            `;
+            card.querySelector(".js-copy-ad").addEventListener("click", () => {
+              copyTextSafe(ad.prompt, "İngilizce afiş promptu kopyalandı.");
+            });
+            adGrid.appendChild(card);
+          });
+        }
 
         lastManagerNote = d.manager_note || "";
         document.getElementById("managerNoteOut").textContent = lastManagerNote;
         document.getElementById("tsvOut").textContent = d.tsv || "";
-        status.textContent = `Tamamlandı (${d.elapsed_sec ?? 0} sn).`;
+        setStatus(`Tamamlandı (${d.elapsed_sec ?? 0} sn).`);
       } catch (e) {
-        status.textContent = "Bağlantı sorunu: " + e;
+        setStatus("Bağlantı sorunu: " + e);
+      } finally {
+        btn.disabled = false;
       }
     }
 
-    function loadIconToStudio(idx) {
-      const ic = (window.__lastIcons || [])[idx];
-      if (!ic) return;
-      document.getElementById("studioTitle").value = ic.name;
-      document.getElementById("promptMode").value = "icon_3d";
-      if (ic.image_url) {
-        studioImageData = ic.image_url;
-        const img = document.getElementById("studioPreview");
-        img.src = ic.image_url;
-        img.style.display = "block";
-      }
-      document.getElementById("studioPrompt").value = ic.icon_prompt;
-      document.getElementById("status").textContent = `"${ic.name}" stüdyoya aktarıldı.`;
-    }
+    document.addEventListener("DOMContentLoaded", () => {
+      document.getElementById("btnAudit").addEventListener("click", runAudit);
+      document.getElementById("btnTsv").addEventListener("click", () => {
+        copyTextSafe(document.getElementById("tsvOut").textContent.trim(), "TSV kopyalandı.");
+      });
+      document.getElementById("btnNote").addEventListener("click", () => {
+        copyTextSafe(lastManagerNote, "Yönetici notu kopyalandı.");
+      });
+      document.getElementById("btnRefreshPrompt").addEventListener("click", autoGeneratePrompt);
+      document.getElementById("btnCopyPrompt").addEventListener("click", () => {
+        copyTextSafe(document.getElementById("studioPrompt").value.trim(), "İngilizce prompt kopyalandı.");
+      });
+      document.getElementById("btnGenStudio").addEventListener("click", generateStudioVariant);
+      document.getElementById("promptMode").addEventListener("change", autoGeneratePrompt);
+      document.getElementById("promptQuality").addEventListener("change", autoGeneratePrompt);
 
-    function copyRaw(txt) {
-      navigator.clipboard.writeText(txt);
-      document.getElementById("status").textContent = "İngilizce prompt kopyalandı.";
-    }
-    function copyBox(id) {
-      navigator.clipboard.writeText(document.getElementById(id).textContent.trim());
-      document.getElementById("status").textContent = "TSV kopyalandı.";
-    }
-    function copyManagerNote() {
-      if (!lastManagerNote) return;
-      navigator.clipboard.writeText(lastManagerNote);
-      document.getElementById("status").textContent = "Yönetici notu kopyalandı.";
-    }
-    function escapeHtml(s) {
-      return String(s || "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;" }[m]));
-    }
-    function escapeJs(s) {
-      return String(s || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\\n/g, " ");
-    }
+      const dz = document.getElementById("dropZone");
+      const fileInput = document.getElementById("studioFile");
+      dz.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", () => onFileSelected(fileInput.files[0]));
+      window.addEventListener("paste", (e) => {
+        const items = (e.clipboardData && e.clipboardData.items) || [];
+        for (const it of items) {
+          if (it.type && it.type.startsWith("image/")) { onFileSelected(it.getAsFile()); break; }
+        }
+      });
+      ["dragenter", "dragover"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("drag"); }));
+      ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("drag"); }));
+      dz.addEventListener("drop", e => {
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f && f.type.startsWith("image/")) onFileSelected(f);
+      });
+      setStatus("Hazır.");
+    });
   </script>
 </body>
 </html>
