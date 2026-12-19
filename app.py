@@ -3,7 +3,7 @@ import re
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -43,7 +43,7 @@ NAV_WORDS = {
 BANNER_WORDS = {
     "promosyon", "promosyonlar", "çekiliş", "cekilis", "yarışma", "yarisma",
     "turnuva", "bonus", "hediye", "kampanya", "yılbaşı", "yilbasi", "vip",
-    "hepsini göster", "hepsini goster", "sayfaya git",
+    "hepsini göster", "hepsini goster", "sayfaya git", "slider", "banner",
 }
 
 GENERIC_ICON_WORDS = {
@@ -57,7 +57,7 @@ HTML_PAGE = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>M Control Tower — Sade Denetim Raporu</title>
+  <title>M Control Tower — Sade Denetim &amp; Kreatif Afiş Koçu</title>
   <style>
     :root {
       --bg: #07090d; --panel: #10141c; --panel-2: #0b0e14; --border: #2a2416;
@@ -70,7 +70,7 @@ HTML_PAGE = """<!doctype html>
       background: radial-gradient(circle at top, #171207 0%, var(--bg) 55%); color: var(--text);
     }
     .wrap {
-      max-width: 1240px; margin: 0 auto; background: var(--panel);
+      max-width: 1280px; margin: 0 auto; background: var(--panel);
       border: 1px solid rgba(212, 175, 55, 0.35); border-radius: 16px; padding: 24px;
       box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
     }
@@ -102,6 +102,7 @@ HTML_PAGE = """<!doctype html>
     .btn-gold { background: linear-gradient(135deg, #e5c158, #b88b1d); color: #090b0f; }
     .btn-ok { background: var(--ok); color: #062111; }
     .btn-ghost { background: #151922; color: var(--gold-soft); border: 1px solid rgba(212, 175, 55, 0.35); }
+    .btn-mini { padding: 6px 10px; font-size: 12px; border-radius: 8px; margin-top: 8px; }
     .status { font-size: 13px; color: var(--gold-soft); min-height: 20px; margin-bottom: 14px; }
     .headline {
       background: linear-gradient(90deg, rgba(212,175,55,0.14), rgba(16,20,28,0.9));
@@ -120,18 +121,35 @@ HTML_PAGE = """<!doctype html>
     }
     .box-h { font-weight: 700; color: var(--gold-soft); margin-bottom: 10px; font-size: 14px; }
     .finding-list { display: grid; gap: 10px; }
-    .finding {
-      background: #101520; border-left: 4px solid var(--gold); border-radius: 8px; padding: 11px 13px;
-    }
+    .finding { background: #101520; border-left: 4px solid var(--gold); border-radius: 8px; padding: 11px 13px; }
     .finding.crit { border-left-color: var(--bad); }
     .finding.info { border-left-color: var(--ok); }
     .finding-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 700; font-size: 13.5px; }
     .finding-desc { font-size: 13px; color: var(--text); margin-top: 4px; line-height: 1.45; }
     .finding-act { font-size: 12px; color: var(--gold-soft); margin-top: 4px; }
-    .ss-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+    .ss-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
     .ss-card { background: #101520; border: 1px solid rgba(212, 175, 55, 0.45); border-radius: 12px; padding: 10px; }
-    .ss-card img { width: 100%; height: 140px; object-fit: cover; border-radius: 8px; background: #06070a; }
-    .ss-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(212,175,55,0.18); color: var(--gold-soft); margin-top: 8px; }
+    .ss-card img { width: 100%; height: 145px; object-fit: cover; border-radius: 8px; background: #06070a; }
+    .ss-tag {
+      display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px;
+      border-radius: 999px; background: rgba(212,175,55,0.18); color: var(--gold-soft); margin-top: 8px;
+    }
+    .ad-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+    .ad-card {
+      background: #101520; border: 1px solid rgba(212,175,55,0.35);
+      border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .ad-imgs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .ad-imgs img, .ad-placeholder {
+      width: 100%; height: 120px; object-fit: cover; border-radius: 8px;
+      background: #06070a; border: 1px solid rgba(212,175,55,0.2);
+    }
+    .ad-placeholder { display: grid; place-items: center; font-size: 11.5px; color: var(--muted); padding: 8px; text-align: center; }
+    .ad-ideas { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--text); line-height: 1.45; }
+    .ad-prompt {
+      font-size: 11.5px; color: var(--gold-soft); background: #0b0e14;
+      border: 1px dashed rgba(212,175,55,0.35); border-radius: 8px; padding: 8px;
+    }
     .grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 14px; }
     @media (max-width: 920px) { .grid { grid-template-columns: 1fr; } }
     pre {
@@ -150,8 +168,8 @@ HTML_PAGE = """<!doctype html>
           </svg>
         </div>
         <div>
-          <h1>M Control Tower — Sade Denetim Raporu</h1>
-          <p class="sub">Teknik jargonsuz özet, vitrin-banner ayrımı, görsel kıyas kartları, SMS kontrolü ve E-Tablolar çıktısı.</p>
+          <h1>M Control Tower — Sade Denetim &amp; Kreatif Afiş Koçu</h1>
+          <p class="sub">Teknik denetim, vitrin-banner önizlemeleri, reklam afiş iyileştirme fikirleri, SMS kontrolü ve E-Tablolar çıktısı.</p>
         </div>
       </div>
       <div class="badges">
@@ -181,7 +199,7 @@ HTML_PAGE = """<!doctype html>
       <div class="card"><div class="k">JS Menü (Normal)</div><div class="v v-warn" id="cSpa">-</div></div>
       <div class="card"><div class="k">Kontrol Edilecek Kart</div><div class="v v-warn" id="cMismatch">-</div></div>
       <div class="card"><div class="k">Açılmayan Oyun</div><div class="v v-bad" id="cGameErr">-</div></div>
-      <div class="card"><div class="k">SMS Ucu</div><div class="v v-warn" id="cSms" style="font-size:13px">-</div></div>
+      <div class="card"><div class="k">Afiş Önerisi</div><div class="v v-warn" id="cAds">-</div></div>
     </div>
 
     <div class="box">
@@ -192,6 +210,11 @@ HTML_PAGE = """<!doctype html>
     <div class="box">
       <div class="box-h">Görsel &amp; Başlık Kıyas Kartları (SS / Önizleme)</div>
       <div class="ss-grid" id="ssGrid"><span style="color:var(--muted);font-size:13px">İnceleme gerektiren görsel çıkmadı.</span></div>
+    </div>
+
+    <div class="box">
+      <div class="box-h">Reklam Afiş Koçu — İyileştirme Fikirleri &amp; Örnek Varyantlar</div>
+      <div class="ad-grid" id="adGrid"><span style="color:var(--muted);font-size:13px">Tarama sonrası reklam/kampanya afişleri için alternatif yönlendirmeler burada listelenir.</span></div>
     </div>
 
     <div class="grid">
@@ -215,7 +238,7 @@ HTML_PAGE = """<!doctype html>
       const game_limit = parseInt(document.getElementById("gameLimit").value || "6", 10);
       const status = document.getElementById("status");
       if (!url) { status.textContent = "Lütfen önce bir site adresi gir."; return; }
-      status.textContent = "Site, menüler, oyun açılışları, görseller ve dış durum notları kontrol ediliyor...";
+      status.textContent = "Site, menüler, oyun açılışları, görseller ve reklam afişleri inceleniyor...";
       try {
         const res = await fetch("/api/inspect", {
           method: "POST",
@@ -238,7 +261,7 @@ HTML_PAGE = """<!doctype html>
         document.getElementById("cSpa").textContent = d.counts.spa_buttons;
         document.getElementById("cMismatch").textContent = d.counts.mismatched_games;
         document.getElementById("cGameErr").textContent = d.counts.broken_games;
-        document.getElementById("cSms").textContent = d.sms_short;
+        document.getElementById("cAds").textContent = (d.creative_ideas || []).length;
 
         const findings = d.findings || [];
         document.getElementById("findingsList").innerHTML = findings.map(f => `
@@ -253,20 +276,77 @@ HTML_PAGE = """<!doctype html>
         document.getElementById("ssGrid").innerHTML = shots.length
           ? shots.map(s => `
               <div class="ss-card">
-                <img src="${s.image_url}" alt="${s.title}" onerror="this.style.opacity=0.2">
-                <div class="ss-tag">${s.kind}</div>
-                <div style="font-weight:700;font-size:13.5px;margin-top:6px;color:#f5f2e8">${s.title}</div>
-                <div style="font-size:12px;color:#a4a9b3;margin-top:4px;line-height:1.45">${s.reason}</div>
+                <img src="${s.image_url}" alt="${escapeHtml(s.title)}" onerror="this.style.opacity=0.2">
+                <div class="ss-tag">${escapeHtml(s.kind)}</div>
+                <div style="font-weight:700;font-size:13.5px;margin-top:6px;color:#f5f2e8">${escapeHtml(s.title)}</div>
+                <div style="font-size:12px;color:#a4a9b3;margin-top:4px;line-height:1.45">${escapeHtml(s.reason)}</div>
               </div>
             `).join("")
           : "<span style='color:var(--muted);font-size:13px'>İnceleme gerektiren görsel çıkmadı.</span>";
 
+        const ads = d.creative_ideas || [];
+        document.getElementById("adGrid").innerHTML = ads.length
+          ? ads.map((ad, idx) => `
+              <div class="ad-card">
+                <div class="ad-imgs">
+                  <img src="${ad.image_url}" alt="${escapeHtml(ad.title)}" onerror="this.style.opacity=0.2">
+                  <div class="ad-placeholder" id="genBox_${idx}">Örnek görsel için aşağıdaki butona bas</div>
+                </div>
+                <div style="font-weight:700;font-size:13.5px;color:#f3d678">${escapeHtml(ad.title)}</div>
+                <div style="font-size:12px;color:#a4a9b3">${escapeHtml(ad.critique)}</div>
+                <ul class="ad-ideas">
+                  ${(ad.concepts || []).map(c => `<li>${escapeHtml(c)}</li>`).join("")}
+                </ul>
+                <div class="ad-prompt">${escapeHtml(ad.prompt)}</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button class="btn-ghost btn-mini" onclick="copyText(${idx})">Promptu Kopyala</button>
+                  <button class="btn-gold btn-mini" onclick="generateVariant(${idx})">Örnek Görsel Üret</button>
+                </div>
+              </div>
+            `).join("")
+          : "<span style='color:var(--muted);font-size:13px'>Afiş/kampanya görseli bulunamadı.</span>";
+
+        window.__lastAds = ads;
         lastManagerNote = d.manager_note || "";
         document.getElementById("managerNoteOut").textContent = lastManagerNote;
         document.getElementById("tsvOut").textContent = d.tsv;
-        status.textContent = `Tamamlandı (${d.elapsed_sec} sn).`;
+        status.textContent = `Tamamlandı (${d.elapsed_sec} sn) — SMS: ${d.sms_short}.`;
       } catch (e) {
         status.textContent = "Bağlantı sorunu: " + e;
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str || "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[m]));
+    }
+
+    function copyText(idx) {
+      const ad = (window.__lastAds || [])[idx];
+      if (!ad) return;
+      navigator.clipboard.writeText(ad.prompt);
+      document.getElementById("status").textContent = "Afiş promptu panoya kopyalandı.";
+    }
+
+    async function generateVariant(idx) {
+      const ad = (window.__lastAds || [])[idx];
+      const box = document.getElementById("genBox_" + idx);
+      if (!ad || !box) return;
+      box.textContent = "Örnek varyant hazırlanıyor...";
+      try {
+        const res = await fetch("/api/creative-variant", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: ad.title, image_url: ad.image_url, prompt: ad.prompt })
+        });
+        const d = await res.json();
+        if (!res.ok) { box.textContent = d.error || "Üretilemedi."; return; }
+        if (d.image_data_or_url) {
+          box.outerHTML = `<img src="${d.image_data_or_url}" alt="Örnek varyant" style="width:100%;height:120px;object-fit:cover;border-radius:8px;border:1px solid rgba(212,175,55,0.45)">`;
+        } else {
+          box.textContent = d.note || "API anahtarı eklenince görsel üretilir.";
+        }
+      } catch (_) {
+        box.textContent = "Varyant isteği başarısız.";
       }
     }
 
@@ -293,12 +373,34 @@ def tokens(text):
     return {w for w in words if len(w) > 2 and w not in GENERIC_ICON_WORDS}
 
 
-def is_banner_or_nav(title, img_url):
+def classify_card_kind(title, img_url):
     low = (title or "").lower()
-    if low in NAV_WORDS or any(w in low for w in BANNER_WORDS):
-        return True
     file_low = os.path.basename(urlparse(img_url or "").path).lower()
-    return any(k in file_low for k in ("banner", "promo", "cekilis", "yilbasi", "products-"))
+    if low in NAV_WORDS or any(w in low for w in BANNER_WORDS) or any(
+        k in file_low for k in ("banner", "promo", "cekilis", "yilbasi", "products-")
+    ):
+        return "banner"
+    return "game"
+
+
+def build_creative_ideas(title, img_url, width_hint=""):
+    clean_title = (title or "Kampanya Afişi").strip()
+    file_name = os.path.basename(urlparse(img_url or "").path) or "afis"
+    critique = (
+        f"'{clean_title}' görseli ({file_name}) kampanya/vitrin alanında yer alıyor; "
+        "ilk bakışta tek bir ana vaat, net kontrast ve mobil kadraj kontrolü güçlendirilebilir."
+    )
+    concepts = [
+        "Koyu Altın Odak: Arka planı yumuşatıp ödül/kampanya başlığını altın çerçevede tek satıra topla.",
+        "Niş Farklılaştırma: Kalabalık rozetleri temizleyip sol/sağ kuralıyla karakter ve CTA butonunu ayır.",
+        "Mobil Dikey Varyant: Kenarlardaki küçük yazıları kaldırıp dikey kartlarda okunabilirliği büyüt.",
+    ]
+    prompt = (
+        f"Premium dark-gold promotional banner inspired by '{clean_title}' ({width_hint or 'wide ad'}), "
+        "keep the core campaign theme but avoid exact copy, sharp typography, high contrast CTA badge, "
+        "clean studio lighting, no clutter."
+    )
+    return critique, concepts, prompt
 
 
 def probe_url(u, timeout=3.5):
@@ -448,6 +550,47 @@ def home():
     return render_template_string(HTML_PAGE)
 
 
+@app.route("/api/creative-variant", methods=["POST"])
+def api_creative_variant():
+    body = request.get_json(silent=True) or {}
+    prompt = (body.get("prompt") or "").strip()
+    image_url = (body.get("image_url") or "").strip()
+    if not prompt:
+        return jsonify({"error": "Prompt eksik."}), 400
+
+    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    img_model = os.environ.get("OPENROUTER_IMAGE_MODEL", "").strip()
+    if api_key and img_model:
+        try:
+            content = [{"type": "text", "text": prompt}]
+            if image_url:
+                content.append({"type": "image_url", "image_url": {"url": image_url}})
+            r = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={"model": img_model, "messages": [{"role": "user", "content": content}]},
+                timeout=25,
+            )
+            r.raise_for_status()
+            data = r.json()
+            msg = (data.get("choices") or [{}])[0].get("message") or {}
+            images = msg.get("images") or []
+            if images and isinstance(images[0], dict):
+                url_out = (images[0].get("image_url") or {}).get("url") or images[0].get("url")
+                if url_out:
+                    return jsonify({"image_data_or_url": url_out})
+        except Exception as e:
+            return jsonify({"error": f"Görsel üretimi başarısız: {str(e)[:90]}"}), 400
+
+    shot_api = os.environ.get("SCREENSHOT_API_URL", "").strip()
+    if shot_api and image_url:
+        return jsonify({"image_data_or_url": shot_api.replace("{url}", quote(image_url, safe=""))})
+
+    return jsonify({
+        "note": "OPENROUTER_IMAGE_MODEL veya SCREENSHOT_API_URL tanımlı değil; prompt kopyalanıp hazır."
+    })
+
+
 @app.errorhandler(Exception)
 def handle_any_error(err):
     return jsonify({"error": f"Beklenmeyen bir sorun oluştu: {str(err)[:160]}"}), 500
@@ -504,7 +647,7 @@ def api_inspect():
             except Exception:
                 pass
 
-    missing_images, review_cards, broken_games, screenshots = [], [], [], []
+    missing_images, review_cards, broken_games, screenshots, creative_ideas = [], [], [], [], []
     provider_stats = defaultdict(lambda: {"total": 0, "failed": 0, "games": []})
     seen_games, card_records = set(), []
 
@@ -546,11 +689,12 @@ def api_inspect():
                     img_status[u] = 0
 
     game_targets = []
+    seen_creative = set()
     for title, provider, has_img, full_img, g_url in card_records:
-        is_banner = is_banner_or_nav(title, full_img)
+        kind = classify_card_kind(title, full_img)
         mismatch = False
         if not has_img or not full_img:
-            if not is_banner:
+            if kind == "game":
                 missing_images.append((title, provider, "kart görseli eksik"))
         else:
             code = img_status.get(full_img, 200)
@@ -560,7 +704,7 @@ def api_inspect():
                 file_name = os.path.basename(urlparse(full_img).path)
                 file_toks, title_toks = tokens(file_name), tokens(title)
                 if (
-                    not is_banner
+                    kind == "game"
                     and file_toks
                     and not file_toks.issubset(GENERIC_ICON_WORDS)
                     and title_toks
@@ -568,7 +712,21 @@ def api_inspect():
                 ):
                     mismatch = True
                     review_cards.append((title, provider, f"Kartta '{title}' yazıyor, görsel dosyası '{file_name}' görünüyor."))
-        if g_url and not is_banner and len(game_targets) < game_limit:
+                if (kind == "banner" or mismatch) and full_img not in seen_creative and len(creative_ideas) < 6:
+                    seen_creative.add(full_img)
+                    critique, concepts, prompt = build_creative_ideas(title, full_img)
+                    creative_ideas.append({
+                        "title": title, "image_url": full_img,
+                        "critique": critique, "concepts": concepts, "prompt": prompt,
+                    })
+                    if len(screenshots) < 12:
+                        screenshots.append({
+                            "kind": "Kampanya / Afiş" if kind == "banner" else "Görsel-Ad Kontrolü",
+                            "title": title,
+                            "image_url": full_img,
+                            "reason": f"Kartta '{title}' görünüyor; dosya '{file_name}' ile görsel kontrolü önerilir.",
+                        })
+        if g_url and kind == "game" and len(game_targets) < game_limit:
             game_targets.append((title, provider, full_img, g_url, mismatch))
 
     if game_targets and (time.monotonic() - started) < max_seconds - 4:
@@ -591,13 +749,6 @@ def api_inspect():
                             "image_url": full_img,
                             "reason": f"Kartta '{title}' görünüyor; açılışta {reason}.",
                         })
-                elif mismatch and full_img and len(screenshots) < 12:
-                    screenshots.append({
-                        "kind": "Görsel-Ad Kontrolü",
-                        "title": title,
-                        "image_url": full_img,
-                        "reason": f"Kartta '{title}' yazıyor; görsel dosyası '{os.path.basename(urlparse(full_img).path)}' ile farklı.",
-                    })
 
     failing_providers = [
         (p, st["failed"], st["total"])
@@ -627,11 +778,11 @@ def api_inspect():
             "detail": ", ".join(f"{g} ({r})" for g, _, r in broken_games[:4]),
             "action": "İlgili sağlayıcıyı kontrol edin ve yedek masaya yönlendirin.",
         })
-    if review_cards:
+    if creative_ideas:
         findings.append({
-            "level": "", "tag": "İncele", "title": f"{len(review_cards)} kartta isim-görsel farkı olabilir",
-            "detail": "Örnek: " + review_cards[0][2],
-            "action": "Önizleme kartlarından görselin gerçekten doğru oyuna ait olduğunu gözle teyit edin.",
+            "level": "", "tag": "Kreatif", "title": f"{len(creative_ideas)} kampanya/afiş görseli için iyileştirme hazır",
+            "detail": f"Örnek: '{creative_ideas[0]['title']}' için koyu-altın odak ve mobil varyant önerileri oluşturuldu.",
+            "action": "Afiş Koçu kutusundan alternatif fikirleri ve örnek görsel promptlarını inceleyin.",
         })
     findings.append({
         "level": "info" if "AÇIK" in sms_short else "", "tag": "SMS",
@@ -648,7 +799,7 @@ def api_inspect():
 
     headline = (
         f"Genel görünüm iyi ({score}/100): kırık link yok, {len(spa_buttons)} JS menü normal çalışıyor; "
-        f"{len(review_cards)} kartta görsel-başlık kontrolü önerilir."
+        f"{len(screenshots)} görsel önizlemesi ve {len(creative_ideas)} afiş önerisi hazır."
         if not real_broken_links and not broken_games
         else f"Dikkat ({score}/100): {len(real_broken_links)} kırık link ve {len(broken_games)} açılmayan oyun tespit edildi."
     )
@@ -658,7 +809,7 @@ def api_inspect():
         headline,
         f"SMS Ucu: {sms_short}",
         f"Dış Durum Kontrolü: {serper_status}",
-        f"İncelenecek Kartlar: {len(review_cards)} | Eksik Görsel: {len(missing_images)}",
+        f"Önizleme Kartı: {len(screenshots)} | Afiş Önerisi: {len(creative_ideas)}",
     ])
 
     tsv_rows = ["Önem\tAlan\tBaşlık\tKısa Açıklama\tÖnerilen Adım"]
@@ -671,6 +822,8 @@ def api_inspect():
         tsv_rows.append(f"Düşük\tVitrin\t{g}\t{det}\tGörseli gözle kontrol et")
     for g, p, det in broken_games[:25]:
         tsv_rows.append(f"Yüksek\tOyun\t{g}\t{det} ({p})\tSağlayıcıyı kontrol et")
+    for ad in creative_ideas:
+        tsv_rows.append(f"Fikir\tAfiş Koçu\t{ad['title']}\t{ad['concepts'][0]}\t{ad['prompt']}")
 
     counts = {
         "real_broken_links": len(real_broken_links),
@@ -685,6 +838,7 @@ def api_inspect():
         "sms_short": sms_short, "sms_detail": sms_detail,
         "serper_status": serper_status, "headline": headline,
         "findings": findings, "screenshots": screenshots,
+        "creative_ideas": creative_ideas,
         "manager_note": manager_note, "tsv": "\n".join(tsv_rows),
         "elapsed_sec": round(time.monotonic() - started, 2),
     }
