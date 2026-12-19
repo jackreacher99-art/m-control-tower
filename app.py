@@ -1,4 +1,5 @@
 import base64
+import difflib
 import glob
 import hashlib
 import os
@@ -189,7 +190,7 @@ HTML_PAGE = """<!doctype html>
         </div>
         <div>
           <h1>M Control Tower — Sade Denetim &amp; Kreatif Afiş Koçu</h1>
-          <p class="sub">Hatalı oyun adı &amp; görsel dedektifi, CSS/vitrin tarama, niş afiş revize motoru, değişenler farkı ve E-Tablolar çıktısı.</p>
+          <p class="sub">Buton &amp; oyun açılış kontrolü, sayı/versiyon uyuşmazlık dedektifi (ör. Gemini23 vs Gemini2), CSS vitrin tarama ve E-Tablolar çıktısı.</p>
         </div>
       </div>
       <div class="badges">
@@ -216,7 +217,7 @@ HTML_PAGE = """<!doctype html>
 
     <div class="cards">
       <div class="card"><div class="k">Genel Puan</div><div class="v v-ok" id="cScore">-</div></div>
-      <div class="card"><div class="k">Çalışmayan Link</div><div class="v v-bad" id="cBroken">-</div></div>
+      <div class="card"><div class="k">Çalışmayan Link/Buton</div><div class="v v-bad" id="cBroken">-</div></div>
       <div class="card"><div class="k">JS Menü (Normal)</div><div class="v v-warn" id="cSpa">-</div></div>
       <div class="card"><div class="k">Ad/Görsel Uyumsuz</div><div class="v v-warn" id="cMismatch">-</div></div>
       <div class="card"><div class="k">Açılmayan Oyun</div><div class="v v-bad" id="cGameErr">-</div></div>
@@ -259,7 +260,7 @@ HTML_PAGE = """<!doctype html>
       const game_limit = parseInt(document.getElementById("gameLimit").value || "6", 10);
       const status = document.getElementById("status");
       if (!url) { status.textContent = "Lütfen önce bir site adresi gir."; return; }
-      status.textContent = "Oyun adları, görsel dosyaları, CSS vitrinleri ve reklam afişleri inceleniyor...";
+      status.textContent = "Butonlar, oyun açılışları, ad-görsel uyuşmazlıkları ve afişler inceleniyor...";
       try {
         const res = await fetch("/api/inspect", {
           method: "POST",
@@ -405,6 +406,14 @@ def normalize_stem(text):
     return cleaned
 
 
+def compact_alnum(text):
+    return re.sub(r"[^a-z0-9çğıöşü]+", "", normalize_stem(text))
+
+
+def extract_numbers(text):
+    return re.findall(r"\d+", (text or "").lower())
+
+
 def tokens(text):
     words = re.findall(r"[a-z0-9çğıöşü]+", normalize_stem(text))
     return {w for w in words if len(w) > 2 and w not in GENERIC_ICON_WORDS}
@@ -419,6 +428,44 @@ def is_suspicious_title(title):
     if any(k in t.lower() for k in ("undefined", "null", "nan", "lorem", "test title")):
         return True
     return False
+
+
+def check_title_image_mismatch(title, img_url, img_alt=""):
+    file_name = os.path.basename(urlparse(img_url or "").path)
+    file_toks = tokens(file_name)
+    title_toks = tokens(title)
+
+    # 1. Sayı / versiyon / seri uyuşmazlığı (örn: Gemini23 vs Gemini2)
+    title_nums = extract_numbers(title)
+    img_nums = extract_numbers(f"{file_name} {img_alt}")
+    if title_nums and img_nums and title_nums != img_nums:
+        return True, "Versiyon / Sayı Uyuşmazlığı", (
+            f"Başlıkta '{title}' ({', '.join(title_nums)}) var, görselde/dosyada '{file_name}' "
+            f"({', '.join(img_nums)}) görünüyor."
+        )
+
+    # 2. Kısa/kompakt isimlerde harf-rakam eksikliği (örn: gemini23 vs gemini2)
+    t_comp = compact_alnum(title)
+    f_comp = compact_alnum(file_name)
+    if len(t_comp) >= 4 and len(f_comp) >= 3:
+        ratio = difflib.SequenceMatcher(None, t_comp, f_comp).ratio()
+        if (t_comp in f_comp or f_comp in t_comp) and t_comp != f_comp and ratio < 0.96:
+            return True, "Ad-Görsel Eksik/Fazla Karakter", (
+                f"Başlık '{title}' ile görsel dosyası '{file_name}' birebir aynı değil."
+            )
+
+    # 3. Kelime kesişimi kontrolü
+    if (
+        file_toks
+        and not file_toks.issubset(GENERIC_ICON_WORDS)
+        and title_toks
+        and not (title_toks & file_toks)
+    ):
+        return True, "Ad-Görsel Uyuşmazlığı", (
+            f"Kartta '{title}' yazıyor, görsel dosyası '{file_name}' görünüyor."
+        )
+
+    return False, "", ""
 
 
 def classify_card_kind(title, img_url):
@@ -452,7 +499,7 @@ def build_creative_ideas(title, img_url, issue_flag="", width_hint=""):
     if issue_flag:
         critique = (
             f"'{clean_title}' kartında '{issue_flag}' tespit edildi ({file_name}). "
-            "Mevcut kimliği koruyup tek bir ana vaat, net kontrast ve temiz kadrajla yeniden kurgulanmalı."
+            "Doğru oyun/seri adı ve görsel eşleşmesi sağlandıktan sonra koyu-altın odakla yeniden üretilmeli."
         )
     else:
         critique = (
@@ -602,7 +649,7 @@ def run_serper(domain, failing_providers):
 def build_human_summary(payload, findings, serper_notes):
     base_lines = [
         f"• Site: {payload['url']} — Genel puan: {payload['score']}/100",
-        f"• Çalışmayan link: {payload['counts']['real_broken_links']} | JS menü (normal): {payload['counts']['spa_buttons']}",
+        f"• Çalışmayan link/buton: {payload['counts']['real_broken_links']} | JS menü (normal): {payload['counts']['spa_buttons']}",
         f"• Açılmayan oyun: {payload['counts']['broken_games']} | Ad/görsel uyumsuz: {payload['counts']['mismatched_games']}",
         f"• SMS: {payload['sms_short']} ({payload['sms_detail']})",
     ]
@@ -612,6 +659,26 @@ def build_human_summary(payload, findings, serper_notes):
     prompt_txt = "\n".join(f"- {f['title']}: {f['detail']}" for f in findings[:8])
     sys_msg = "Teknik terim kullanmadan, Türkçe 3 kısa maddeyle site durumunu ve yapılacakları özetle:\n" + prompt_txt
 
+    # 1. Gemini API (varsa)
+    gem_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gem_key:
+        gem_model = (os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+        try:
+            r = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{quote(gem_model, safe='')}:generateContent",
+                headers={"x-goog-api-key": gem_key, "Content-Type": "application/json"},
+                json={"contents": [{"parts": [{"text": sys_msg}]}]},
+                timeout=12,
+            )
+            r.raise_for_status()
+            parts = (((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+            txt = " ".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            if txt:
+                return f"Gemini ({gem_model})", txt
+        except Exception:
+            pass
+
+    # 2. OpenRouter (varsa)
     or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if or_key:
         model = os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o").strip()
@@ -627,6 +694,7 @@ def build_human_summary(payload, findings, serper_notes):
         except Exception:
             pass
 
+    # 3. Pollinations Text (varsa)
     poll_key = (os.environ.get("POLLINATIONS_API_KEY") or os.environ.get("POLLINATIONS_KEY") or "").strip()
     poll_text_model = (os.environ.get("POLLINATIONS_TEXT_MODEL") or "openai/gpt-5.4-nano").strip()
     if poll_key:
@@ -912,9 +980,10 @@ def api_inspect():
         link = card.find("a", href=True)
         if not img and not link:
             continue
+        img_alt = ((img.get("alt") or img.get("title") or "") if img else "").strip()
         title = (
             card.get("data-game-name") or card.get("data-title")
-            or (img.get("alt") if img else "") or (img.get("title") if img else "")
+            or img_alt
             or re.sub(r"\s+", " ", card.get_text(" ", strip=True))[:55]
         ).strip()
         if not title or len(title) < 2 or title in seen_games:
@@ -928,15 +997,14 @@ def api_inspect():
         g_url = urljoin(page.url, link["href"].strip()) if link else ""
         if g_url.endswith("#") or not g_url.startswith(("http://", "https://")):
             g_url = ""
-        card_records.append((title, provider, bool(img), full_img, g_url))
+        card_records.append((title, img_alt, provider, bool(img), full_img, g_url))
 
-    # CSS arka plan görsellerini de vitrin kartı olarak ekle
     for css_title, css_img in extract_css_bg_urls(soup, page.url):
         if css_title not in seen_games:
             seen_games.add(css_title)
-            card_records.append((css_title, "CSS Vitrin", True, css_img, ""))
+            card_records.append((css_title, "", "CSS Vitrin", True, css_img, ""))
 
-    img_urls = sorted({r[3] for r in card_records if r[3]})[:35]
+    img_urls = sorted({r[4] for r in card_records if r[4]})[:35]
     img_status = {}
     if img_urls and (time.monotonic() - started) < max_seconds - 5:
         with ThreadPoolExecutor(max_workers=6) as ex:
@@ -951,7 +1019,7 @@ def api_inspect():
 
     game_targets = []
     seen_creative = set()
-    for title, provider, has_img, full_img, g_url in card_records:
+    for title, img_alt, provider, has_img, full_img, g_url in card_records:
         kind = classify_card_kind(title, full_img)
         issue_flag = ""
         mismatch = False
@@ -971,18 +1039,12 @@ def api_inspect():
                 missing_images.append((title, provider, f"görsel yüklenemedi (kod {code})"))
                 issue_flag = issue_flag or f"Görsel Hata ({code})"
             else:
-                file_name = os.path.basename(urlparse(full_img).path)
-                file_toks, title_toks = tokens(file_name), tokens(title)
-                if (
-                    kind == "game"
-                    and file_toks
-                    and not file_toks.issubset(GENERIC_ICON_WORDS)
-                    and title_toks
-                    and not (title_toks & file_toks)
-                ):
-                    mismatch = True
-                    issue_flag = issue_flag or "Ad-Görsel Uyuşmazlığı"
-                    review_cards.append((title, provider, f"Kartta '{title}' yazıyor, görsel dosyası '{file_name}' görünüyor."))
+                if kind == "game":
+                    is_mis, mis_flag, mis_detail = check_title_image_mismatch(title, full_img, img_alt)
+                    if is_mis:
+                        mismatch = True
+                        issue_flag = issue_flag or mis_flag
+                        review_cards.append((title, provider, mis_detail))
 
                 if (kind == "banner" or mismatch) and full_img not in seen_creative and len(creative_ideas) < 8:
                     seen_creative.add(full_img)
@@ -993,6 +1055,7 @@ def api_inspect():
                         "concepts": concepts, "prompt": prompt,
                     })
                     if len(screenshots) < 12:
+                        file_name = os.path.basename(urlparse(full_img).path)
                         screenshots.append({
                             "kind": issue_flag or ("Kampanya / Afiş" if kind == "banner" else "Görsel-Ad Kontrolü"),
                             "title": title,
@@ -1031,7 +1094,7 @@ def api_inspect():
     host = urlparse(page.url).netloc
     diff_summary, diff_notes = compute_diff(
         host,
-        [(r[0], r[3]) for r in card_records],
+        [(r[0], r[4]) for r in card_records],
         [g for g, _, _ in broken_games],
         [ad["title"] for ad in creative_ideas],
     )
@@ -1055,7 +1118,7 @@ def api_inspect():
         })
     if real_broken_links:
         findings.append({
-            "level": "crit", "tag": "Kritik", "title": f"{len(real_broken_links)} bağlantı açılmıyor",
+            "level": "crit", "tag": "Kritik", "title": f"{len(real_broken_links)} bağlantı/buton açılmıyor",
             "detail": ", ".join(x[0] for x in real_broken_links[:5]) + " sayfalarına erişilemiyor.",
             "action": "Bu buton ve linklerin yönlendirme adreslerini yenileyin.",
         })
@@ -1067,9 +1130,9 @@ def api_inspect():
         })
     if review_cards:
         findings.append({
-            "level": "", "tag": "Ad/Görsel", "title": f"{len(review_cards)} kartta ad veya görsel kontrolü gerekiyor",
+            "level": "", "tag": "Ad/Görsel", "title": f"{len(review_cards)} kartta ad veya görsel uyuşmazlığı var",
             "detail": ", ".join(f"{g}: {d}" for g, _, d in review_cards[:3]),
-            "action": "Hatalı oyun başlığı veya görsel dosyası eşleşmesini vitrin verisinde düzeltin.",
+            "action": "Oyun başlığı ile görsel/versiyon numarasını (ör. Gemini23 vs Gemini2) eşitleyin.",
         })
     if creative_ideas:
         findings.append({
@@ -1093,7 +1156,7 @@ def api_inspect():
     headline = (
         f"Genel görünüm iyi ({score}/100): {len(screenshots)} önizleme, {len(creative_ideas)} afiş revizesi; değişenler: {diff_summary}."
         if not real_broken_links and not broken_games
-        else f"Dikkat ({score}/100): {len(real_broken_links)} kırık link, {len(broken_games)} açılmayan oyun; değişenler: {diff_summary}."
+        else f"Dikkat ({score}/100): {len(real_broken_links)} kırık link/buton, {len(broken_games)} açılmayan oyun; değişenler: {diff_summary}."
     )
 
     manager_note = "\n".join([
