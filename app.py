@@ -2,6 +2,7 @@ import base64
 import difflib
 import glob
 import hashlib
+import io
 import os
 import re
 import tempfile
@@ -13,6 +14,12 @@ from urllib.parse import quote, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, render_template_string, request
+
+try:
+    from PIL import Image, ImageFilter
+except Exception:
+    Image = None
+    ImageFilter = None
 
 try:
     from magic_hour import Client as MagicHourClient
@@ -60,34 +67,16 @@ GENERIC_ICON_WORDS = {
 }
 
 TYPO_MAP = {
-    "yanlis": "yanlış",
-    "icin": "için",
-    "lutfen": "lütfen",
-    "tesekkur": "teşekkür",
-    "tesekkurler": "teşekkürler",
-    "odeme": "ödeme",
-    "odemeler": "ödemeler",
-    "girisi": "girişi",
-    "kayit": "kayıt",
-    "guvenlik": "güvenlik",
-    "guvenli": "güvenli",
-    "yarisma": "yarışma",
-    "cekilis": "çekiliş",
-    "odul": "ödül",
-    "oduller": "ödüller",
-    "uyelik": "üyelik",
-    "sifre": "şifre",
-    "hesabim": "hesabım",
-    "canli": "canlı",
-    "hosgeldin": "hoş geldin",
-    "hos geldiniz": "hoş geldiniz",
-    "yatirim": "yatırım",
-    "yatirimlar": "yatırımlar",
-    "baglanti": "bağlantı",
-    "erisim": "erişim",
-    "kampanya": "kampanya",
-    "promosyon": "promosyon",
-    "bonusu": "bonusu",
+    "yanlis": "yanlış", "icin": "için", "lutfen": "lütfen",
+    "tesekkur": "teşekkür", "tesekkurler": "teşekkürler",
+    "odeme": "ödeme", "odemeler": "ödemeler", "girisi": "girişi",
+    "kayit": "kayıt", "guvenlik": "güvenlik", "guvenli": "güvenli",
+    "yarisma": "yarışma", "cekilis": "çekiliş", "odul": "ödül",
+    "oduller": "ödüller", "uyelik": "üyelik", "sifre": "şifre",
+    "hesabim": "hesabım", "canli": "canlı", "hosgeldin": "hoş geldin",
+    "hos geldiniz": "hoş geldiniz", "yatirim": "yatırım",
+    "yatirimlar": "yatırımlar", "baglanti": "bağlantı", "erisim": "erişim",
+    "kampanya": "kampanya", "promosyon": "promosyon", "bonusu": "bonusu",
     "destek": "destek",
 }
 
@@ -151,8 +140,8 @@ HTML_PAGE = r"""<!doctype html>
       border: 1px solid rgba(212,175,55,0.45); border-radius: 12px; padding: 14px 16px;
       margin-bottom: 16px; font-size: 15px; line-height: 1.5;
     }
-    .cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 18px; }
-    @media (max-width: 1100px) { .cards { grid-template-columns: repeat(2, 1fr); } }
+    .cards { display: grid; grid-template-columns: repeat(7, 1fr); gap: 10px; margin-bottom: 18px; }
+    @media (max-width: 1150px) { .cards { grid-template-columns: repeat(2, 1fr); } }
     .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
     .card .k { font-size: 11.5px; color: var(--muted); }
     .card .v { font-size: 21px; font-weight: 800; margin-top: 4px; }
@@ -224,7 +213,7 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <div>
           <h1>M Control Tower — Denetim &amp; Prompt Motoru</h1>
-          <p class="sub">Ağırlıklı oyun açılış (×12), ad/görsel uyuşmazlığı (×8), yazım hatası (×4) ve İngilizce oto-prompt motoru.</p>
+          <p class="sub">Oyun açılış (×12), ad/görsel uyuşmazlığı (×8), bulanık/kırık görsel (×7), yazım hatası (×4) ve İngilizce oto-prompt motoru.</p>
         </div>
       </div>
       <div class="badges">
@@ -246,7 +235,7 @@ HTML_PAGE = r"""<!doctype html>
     </div>
 
     <div class="status" id="status"></div>
-    <div class="headline" id="headlineBox">Oyun açılış (×12), ad/görsel uyuşmazlığı (×8) ve yazım hataları (×4) puanlamada ağırlıklı işlenir.</div>
+    <div class="headline" id="headlineBox">Hatalı oyun isimleri, bulanık/kırpık kart görselleri, açılış hataları ve yazım sapmaları otomatik taranır.</div>
 
     <div class="box">
       <div class="box-h">Görsel Yapıştır / Yükle — Dinamik Oto-Prompt Motoru (EN)</div>
@@ -290,6 +279,7 @@ HTML_PAGE = r"""<!doctype html>
       <div class="card"><div class="k">Genel Puan</div><div class="v v-ok" id="cScore">-</div></div>
       <div class="card"><div class="k">Açılmayan Oyun (×12)</div><div class="v v-bad" id="cGameErr">-</div></div>
       <div class="card"><div class="k">Ad/Görsel Uyumsuz (×8)</div><div class="v v-bad" id="cMismatch">-</div></div>
+      <div class="card"><div class="k">Bulanık/Kırık Görsel (×7)</div><div class="v v-bad" id="cBlurry">-</div></div>
       <div class="card"><div class="k">Yazım Hatası (×4)</div><div class="v v-warn" id="cTypos">-</div></div>
       <div class="card"><div class="k">Kırık Link/Buton</div><div class="v v-bad" id="cBroken">-</div></div>
       <div class="card"><div class="k">Saptanan İkon</div><div class="v v-warn" id="cIcons">-</div></div>
@@ -301,7 +291,7 @@ HTML_PAGE = r"""<!doctype html>
     </div>
 
     <div class="box">
-      <div class="box-h">Bulgular &amp; Öncelikler (Oyun Açılış, Ad/Görsel Eşleşme, Yazım, Link/Buton)</div>
+      <div class="box-h">Bulgular &amp; Öncelikler</div>
       <div class="finding-list" id="findingsList"><div style="color:var(--muted);font-size:13px">Henüz tarama yapılmadı.</div></div>
     </div>
 
@@ -448,7 +438,7 @@ HTML_PAGE = r"""<!doctype html>
       const game_limit = parseInt(document.getElementById("gameLimit").value || "8", 10);
       if (!url) { setStatus("Site adresi gir."); return; }
       btn.disabled = true;
-      setStatus("Oyun açılışları, ad/görsel eşleşmesi ve yazım hataları taranıyor...");
+      setStatus("Oyun isimleri, bulanık görseller, açılışlar ve yazım hataları taranıyor...");
       try {
         const res = await fetch("/api/inspect", {
           method: "POST",
@@ -472,6 +462,7 @@ HTML_PAGE = r"""<!doctype html>
         document.getElementById("cScore").textContent = (d.score ?? "-") + "/100";
         document.getElementById("cGameErr").textContent = (d.counts && d.counts.broken_games) ?? 0;
         document.getElementById("cMismatch").textContent = (d.counts && d.counts.mismatched_games) ?? 0;
+        document.getElementById("cBlurry").textContent = (d.counts && d.counts.blurry_images) ?? 0;
         document.getElementById("cTypos").textContent = (d.counts && d.counts.typo_issues) ?? 0;
         document.getElementById("cBroken").textContent = (d.counts && d.counts.real_broken_links) ?? 0;
         document.getElementById("cIcons").textContent = (d.icons || []).length;
@@ -635,12 +626,21 @@ def check_title_image_mismatch(title, img_url, img_alt=""):
     title_nums = extract_numbers(title)
     img_nums = extract_numbers(f"{file_name} {img_alt}")
 
+    # Kesme işareti / apostrof / harf kayması (ör. FAFNIRAS KEY vs FAFNIR'S KEY)
+    if ("'" in (img_alt or "") or "’" in (img_alt or "")) and ("'" not in title and "’" not in title):
+        alt_comp = compact_alnum(img_alt)
+        t_comp = compact_alnum(title)
+        if alt_comp and t_comp and difflib.SequenceMatcher(None, alt_comp, t_comp).ratio() >= 0.8:
+            return True, "İsim Yazımı / Kesme İşareti Farkı (×8)", (
+                f"'{title}' ile görsel başlığı '{img_alt}' yazım farkı taşıyor."
+            ), 8
+
     t_comp, f_comp = compact_alnum(title), compact_alnum(file_name)
     if len(t_comp) >= 3 and len(f_comp) >= 3:
         if t_comp != f_comp and (t_comp.startswith(f_comp) or f_comp.startswith(t_comp) or t_comp in f_comp or f_comp in t_comp):
             diff_part = f_comp.replace(t_comp, "", 1) if t_comp in f_comp else t_comp.replace(f_comp, "", 1)
             return True, "Sonek / Versiyon Uyuşmazlığı (×8)", (
-                f"Başlık '{title}' ile görsel '{file_name}' kökleri uyuşmuyor (eksik/fazla ek: '{diff_part or '?'}')."
+                f"Başlık '{title}' ile görsel '{file_name}' kökleri uyuşmuyor (ek farkı: '{diff_part or '?'}')."
             ), 8
 
     if title_nums and img_nums and title_nums != img_nums:
@@ -657,6 +657,35 @@ def check_title_image_mismatch(title, img_url, img_alt=""):
         return True, "Ad-Görsel Uyuşmazlığı (×5)", f"Kart '{title}', dosya '{file_name}'.", 5
 
     return False, "", "", 0
+
+
+def probe_image_quality(img_url, timeout=3.0):
+    if not img_url:
+        return True, "görsel yok"
+    try:
+        r = requests.get(img_url, timeout=timeout, headers=HEADERS)
+        if r.status_code >= 400 or not r.content:
+            return True, f"görsel HTTP {r.status_code}"
+        if Image is not None and ImageFilter is not None:
+            im = Image.open(io.BytesIO(r.content)).convert("L")
+            w, h = im.size
+            if min(w, h) < 110:
+                return True, f"düşük çözünürlük ({w}×{h})"
+            ratio = max(w, h) / max(1, min(w, h))
+            if ratio > 2.8:
+                return True, f"oran/kırpma riski ({w}×{h})"
+            small = im.resize((160, max(1, int(160 * h / max(1, w)))))
+            edges = small.filter(ImageFilter.FIND_EDGES)
+            hist = edges.histogram()
+            total = sum(hist) or 1
+            mean_edge = sum(i * c for i, c in enumerate(hist)) / total
+            if mean_edge < 9.5:
+                return True, f"bulanık görsel (keskinlik {mean_edge:.1f})"
+        elif len(r.content) < 4500:
+            return True, f"çok küçük görsel ({len(r.content)}B)"
+        return False, "ok"
+    except Exception:
+        return False, "atlandı"
 
 
 def scan_typos(soup):
@@ -860,7 +889,7 @@ def build_human_summary(payload, findings):
                 return f"Gemini ({gem_model})", txt
         except Exception:
             pass
-    return "Sade Türkçe", f"Puan: {payload['score']}/100 | Oyun: {payload['counts']['broken_games']} | Eşleşme: {payload['counts']['mismatched_games']} | Yazım: {payload['counts']['typo_issues']}"
+    return "Sade Türkçe", f"Puan: {payload['score']}/100 | Oyun: {payload['counts']['broken_games']} | Eşleşme: {payload['counts']['mismatched_games']} | Bulanık: {payload['counts']['blurry_images']} | Yazım: {payload['counts']['typo_issues']}"
 
 
 def _generate_with_magic_hour_sdk(title, prompt):
@@ -978,7 +1007,7 @@ def api_creative_variant():
 @app.route("/api/inspect", methods=["POST"])
 def api_inspect():
     started = time.monotonic()
-    max_seconds = 24.0
+    max_seconds = 25.0
     body = request.get_json(silent=True) or {}
     raw_url = (body.get("url") or "").strip()
     sms_ep = (body.get("sms_endpoint") or "").strip()
@@ -1011,7 +1040,7 @@ def api_inspect():
             seen_links.add(full)
             link_targets.append((label, full))
 
-    if link_targets and (time.monotonic() - started) < max_seconds - 9:
+    if link_targets and (time.monotonic() - started) < max_seconds - 10:
         try:
             with ThreadPoolExecutor(max_workers=6) as ex:
                 fut_map = {ex.submit(probe_url, u): lbl for lbl, u in link_targets}
@@ -1025,7 +1054,7 @@ def api_inspect():
         except Exception:
             pass
 
-    review_cards, broken_games, creative_ideas = [], [], []
+    review_cards, blurry_images, broken_games, creative_ideas = [], [], [], []
     provider_stats = defaultdict(lambda: {"total": 0, "failed": 0})
     seen_games, card_records, game_targets = set(), [], []
     mismatch_penalty_total = 0
@@ -1049,6 +1078,7 @@ def api_inspect():
             g_url = ""
         card_records.append((title, img_alt, provider, full_img, g_url))
 
+    img_probes = []
     for title, img_alt, provider, full_img, g_url in card_records:
         kind = classify_card_kind(title, full_img)
         issue_flag, mismatch = "", False
@@ -1062,6 +1092,8 @@ def api_inspect():
                 issue_flag, mismatch = mis_flag, True
                 mismatch_penalty_total += mis_weight
                 review_cards.append((title, mis_detail))
+            if len(img_probes) < 24:
+                img_probes.append((title, full_img))
         if (kind == "banner" or mismatch) and len(creative_ideas) < 8:
             mode = "vitrin_fix" if mismatch else "banner_16_9"
             creative_ideas.append({
@@ -1070,6 +1102,21 @@ def api_inspect():
             })
         if g_url and kind == "game" and len(game_targets) < game_limit:
             game_targets.append((title, provider, g_url))
+
+    if img_probes and (time.monotonic() - started) < max_seconds - 7:
+        try:
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                futs = {ex.submit(probe_image_quality, u): t for t, u in img_probes}
+                for fut in as_completed(futs, timeout=5):
+                    t = futs[fut]
+                    try:
+                        bad_img, reason = fut.result(timeout=1)
+                        if bad_img:
+                            blurry_images.append((t, reason))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     if game_targets and (time.monotonic() - started) < max_seconds - 4:
         try:
@@ -1094,10 +1141,11 @@ def api_inspect():
     weighted_penalty = (
         len(broken_games) * 12
         + mismatch_penalty_total
+        + len(blurry_images) * 7
         + len(typo_issues) * 4
         + len(real_broken_links) * 6
     )
-    score = max(0, 100 - min(95, weighted_penalty))
+    score = max(0, 100 - min(96, weighted_penalty))
 
     findings = []
     if broken_games:
@@ -1112,9 +1160,16 @@ def api_inspect():
     if review_cards:
         findings.append({
             "level": "crit", "tag": "Ad/Görsel (×8)",
-            "title": f"{len(review_cards)} oyunda ad/sonek/görsel uyuşmazlığı",
+            "title": f"{len(review_cards)} oyunda isim/sonek/görsel uyuşmazlığı",
             "detail": ", ".join(f"{g}: {d}" for g, d in review_cards[:4]),
-            "action": "Başlıktaki ek/versiyonu (örn. game1x vs Game1) ve görseli eşitle.",
+            "action": "Başlıktaki ek/kesme işareti/versiyonu ve görseli eşitle.",
+        })
+    if blurry_images:
+        findings.append({
+            "level": "crit", "tag": "Görsel Kalite (×7)",
+            "title": f"{len(blurry_images)} oyunda bulanık/düşük/kırpık görsel",
+            "detail": "; ".join(f"{g} [{r}]" for g, r in blurry_images[:5]),
+            "action": "Yüksek çözünürlüklü, keskin ve taşmasız kart görseli yükle.",
         })
     if typo_issues:
         findings.append({
@@ -1134,14 +1189,16 @@ def api_inspect():
 
     counts = {
         "real_broken_links": len(real_broken_links), "spa_buttons": len(spa_buttons),
-        "mismatched_games": len(review_cards), "broken_games": len(broken_games),
-        "typo_issues": len(typo_issues),
+        "mismatched_games": len(review_cards), "blurry_images": len(blurry_images),
+        "broken_games": len(broken_games), "typo_issues": len(typo_issues),
     }
     tsv_rows = ["Önem\tAlan\tBaşlık\tDetay\tPrompt"]
     for g, p, r in broken_games[:25]:
         tsv_rows.append(f"Kritik (×12)\tOyun Açılış\t{g}\t{r} ({p})\tSağlayıcı/iframe kontrol et")
     for g, d in review_cards[:25]:
         tsv_rows.append(f"Yüksek (×8)\tAd/Görsel\t{g}\t{d}\tBaşlık ve görsel versiyonunu eşitle")
+    for g, r in blurry_images[:25]:
+        tsv_rows.append(f"Yüksek (×7)\tGörsel Kalite\t{g}\t{r}\t{build_prompt_en(g, 'vitrin_fix', 'ultra', '1:1')}")
     for t, fix in typo_issues[:30]:
         tsv_rows.append(f"Yüksek (×4)\tYazım\t{t}\t{fix}\tİmla ve karakter düzeltmesi yap")
     for lbl, det in real_broken_links[:25]:
@@ -1154,8 +1211,8 @@ def api_inspect():
     payload = {
         "url": page.url, "score": score, "counts": counts, "icons": icons,
         "diff_summary": diff_summary, "findings": findings, "creative_ideas": creative_ideas,
-        "headline": f"{host} — Puan: {score}/100 | Oyun (×12): {len(broken_games)} | Eşleşme (×8): {len(review_cards)} | Yazım (×4): {len(typo_issues)} | Kırık: {len(real_broken_links)}",
-        "manager_note": f"{host} | Puan {score}/100 | Oyun {len(broken_games)} | Eşleşme {len(review_cards)} | Yazım {len(typo_issues)} | Kırık {len(real_broken_links)} | SMS {sms_short}",
+        "headline": f"{host} — Puan: {score}/100 | Oyun (×12): {len(broken_games)} | Eşleşme (×8): {len(review_cards)} | Bulanık (×7): {len(blurry_images)} | Yazım (×4): {len(typo_issues)}",
+        "manager_note": f"{host} | Puan {score}/100 | Oyun {len(broken_games)} | Eşleşme {len(review_cards)} | Bulanık {len(blurry_images)} | Yazım {len(typo_issues)} | SMS {sms_short}",
         "tsv": "\n".join(tsv_rows), "elapsed_sec": round(time.monotonic() - started, 2),
     }
     ai_mode, ai_summary = build_human_summary(payload, findings)
