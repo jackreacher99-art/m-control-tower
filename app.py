@@ -8,6 +8,7 @@ import re
 import tempfile
 import threading
 import time
+import traceback
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import quote, urljoin, urlparse
@@ -99,6 +100,10 @@ class SerperPool:
     @property
     def enabled(self):
         return len(self.keys) > 0
+
+    @property
+    def count(self):
+        return len(self.keys)
 
     def search(self, query, num=5, timeout=10):
         if not self.keys:
@@ -708,7 +713,7 @@ def extract_numbers(text):
     return re.findall(r"\d+", (text or "").lower())
 
 
-def tokens(text):
+def extract_tokens(text):
     words = re.findall(r"[a-z0-9çğıöşü]+", normalize_stem(text))
     return {w for w in words if len(w) > 2 and w not in GENERIC_ICON_WORDS}
 
@@ -722,7 +727,7 @@ def is_suspicious_title(title):
 
 def check_title_image_mismatch(title, img_url, img_alt=""):
     file_name = os.path.basename(urlparse(img_url or "").path)
-    file_toks, title_toks = tokens(file_name), tokens(title)
+    file_toks, title_toks = extract_tokens(file_name), extract_tokens(title)
     title_nums = extract_numbers(title)
     img_nums = extract_numbers(f"{file_name} {img_alt}")
 
@@ -1061,7 +1066,8 @@ def compute_diff(host, current_cards, current_broken_games):
 
 @app.errorhandler(Exception)
 def handle_any_error(err):
-    return jsonify({"error": f"Sunucu hatası: {str(err)[:180]}"}), 500
+    last_frame = traceback.format_exc().strip().splitlines()[-1] if traceback.format_exc() else ""
+    return jsonify({"error": f"Sunucu hatası: {str(err)[:140]} ({last_frame[:100]})"}), 500
 
 
 @app.route("/")
@@ -1254,11 +1260,11 @@ def api_inspect():
     diff_summary = compute_diff(host, [(r[0], r[3]) for r in card_records], [g for g, _, _ in broken_games])
     sms_short, sms_detail = check_sms(soup, page.text or "", page.url, sms_ep)
 
-    serper_status = f"Havuz ({len(SERPER_POOL.keys())} key)" if SERPER_POOL.enabled else "Pasif"
+    serper_status = f"Havuz ({SERPER_POOL.count} key)" if SERPER_POOL.enabled else "Pasif"
     if SERPER_POOL.enabled and not broken_games and (time.monotonic() - started) < max_seconds - 3:
         try:
             SERPER_POOL.search(f"{host} status OR maintenance", num=2, timeout=4)
-            serper_status = f"Aktif ({len(SERPER_POOL.keys())} key)"
+            serper_status = f"Aktif ({SERPER_POOL.count} key)"
         except Exception:
             serper_status = "Hata/Kota"
 
