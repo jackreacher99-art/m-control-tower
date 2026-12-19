@@ -365,8 +365,10 @@ HTML_PAGE = """<!doctype html>
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ title, mode, quality, aspect_hint: studioAspectHint, tone_hint: studioToneHint })
         });
-        const d = await res.json();
-        box.value = d.prompt || "";
+        const raw = await res.text();
+        let d;
+        try { d = JSON.parse(raw); } catch (_) { d = {}; }
+        box.value = d.prompt || `3D metallic gold ${title}, ${studioToneHint} palette, aspect ${studioAspectHint}, no clutter.`;
       } catch (_) {
         box.value = `3D metallic gold ${title}, ${studioToneHint} palette, aspect ${studioAspectHint}, no clutter.`;
       }
@@ -393,7 +395,12 @@ HTML_PAGE = """<!doctype html>
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ title, image_url: studioImageData, prompt })
         });
-        const d = await res.json();
+        const raw = await res.text();
+        let d;
+        try { d = JSON.parse(raw); } catch (_) {
+          resBox.innerHTML = `<div class='ad-src'>Sunucu yanıtı okunamadı (HTTP ${res.status}).</div>`;
+          return;
+        }
         if (!res.ok || !d.image_data_or_url) {
           resBox.innerHTML = `<div class='ad-src'>${escapeHtml(d.note || d.error || "Üretilemedi.")}</div>`;
           return;
@@ -418,17 +425,25 @@ HTML_PAGE = """<!doctype html>
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url, sms_endpoint, game_limit })
         });
-        const d = await res.json();
-        if (!res.ok) { status.textContent = "Hata: " + (d.error || "Tarama yapılamadı."); return; }
+        const raw = await res.text();
+        let d;
+        try { d = JSON.parse(raw); } catch (_) {
+          status.textContent = `Sunucu JSON döndürmedi (HTTP ${res.status}).`;
+          return;
+        }
+        if (!res.ok) {
+          status.textContent = "Hata: " + (d.error || `HTTP ${res.status}`);
+          return;
+        }
 
         document.getElementById("diffBadge").textContent = "Değişenler: " + (d.diff_summary || "İlk Tarama");
-        document.getElementById("aiBadge").textContent = "Özet: " + d.ai_mode;
-        document.getElementById("headlineBox").textContent = d.headline;
-        document.getElementById("cScore").textContent = d.score + "/100";
+        document.getElementById("aiBadge").textContent = "Özet: " + (d.ai_mode || "Sade Türkçe");
+        document.getElementById("headlineBox").textContent = d.headline || "";
+        document.getElementById("cScore").textContent = (d.score ?? "-") + "/100";
         document.getElementById("cIcons").textContent = (d.icons || []).length;
-        document.getElementById("cBroken").textContent = d.counts.real_broken_links;
-        document.getElementById("cMismatch").textContent = d.counts.mismatched_games;
-        document.getElementById("cGameErr").textContent = d.counts.broken_games;
+        document.getElementById("cBroken").textContent = (d.counts && d.counts.real_broken_links) ?? 0;
+        document.getElementById("cMismatch").textContent = (d.counts && d.counts.mismatched_games) ?? 0;
+        document.getElementById("cGameErr").textContent = (d.counts && d.counts.broken_games) ?? 0;
 
         window.__lastIcons = d.icons || [];
         document.getElementById("iconGrid").innerHTML = window.__lastIcons.length
@@ -474,8 +489,8 @@ HTML_PAGE = """<!doctype html>
 
         lastManagerNote = d.manager_note || "";
         document.getElementById("managerNoteOut").textContent = lastManagerNote;
-        document.getElementById("tsvOut").textContent = d.tsv;
-        status.textContent = `Tamamlandı (${d.elapsed_sec} sn).`;
+        document.getElementById("tsvOut").textContent = d.tsv || "";
+        status.textContent = `Tamamlandı (${d.elapsed_sec ?? 0} sn).`;
       } catch (e) {
         status.textContent = "Bağlantı sorunu: " + e;
       }
@@ -513,7 +528,7 @@ HTML_PAGE = """<!doctype html>
       return String(s || "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;" }[m]));
     }
     function escapeJs(s) {
-      return String(s || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, " ");
+      return String(s || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\\n/g, " ");
     }
   </script>
 </body>
@@ -639,7 +654,7 @@ def detect_segment(title, kind):
     return "Kampanya Vitrin" if kind == "banner" else "Oyun Kartı"
 
 
-def probe_url(u, timeout=3.5):
+def probe_url(u, timeout=3.0):
     try:
         r = requests.head(u, timeout=timeout, allow_redirects=True, headers=HEADERS)
         if r.status_code in (403, 405) or r.status_code >= 400:
@@ -649,7 +664,7 @@ def probe_url(u, timeout=3.5):
         return 0
 
 
-def probe_game_launch(game_url, timeout=4.5):
+def probe_game_launch(game_url, timeout=4.0):
     try:
         r = requests.get(game_url, timeout=timeout, allow_redirects=True, headers=HEADERS)
         if r.status_code >= 400:
@@ -661,7 +676,7 @@ def probe_game_launch(game_url, timeout=4.5):
         soup = BeautifulSoup(r.text or "", "html.parser")
         iframe = soup.find("iframe", src=True)
         if iframe:
-            icode = probe_url(urljoin(r.url, iframe["src"].strip()), timeout=3.5)
+            icode = probe_url(urljoin(r.url, iframe["src"].strip()), timeout=3.0)
             if icode == 0 or icode >= 400:
                 return False, "iframe hatası"
         return True, "ok"
@@ -698,7 +713,7 @@ def check_sms(soup, html_text, base_url, custom_endpoint):
             target = urljoin(base_url, m.group(1))
     if not target:
         return "KONTROL EDİLEMEDİ", "SMS ucu bulunamadı."
-    code = probe_url(target, timeout=3.5)
+    code = probe_url(target, timeout=3.0)
     return ("UÇ AÇIK", "Yanıt veriyor.") if code in (200, 204, 400, 401, 403, 405, 422) else ("DİKKAT", f"Kod {code}")
 
 
@@ -713,7 +728,7 @@ def build_human_summary(payload, findings):
                 f"https://generativelanguage.googleapis.com/v1beta/models/{quote(gem_model, safe='')}:generateContent",
                 headers={"x-goog-api-key": gem_key, "Content-Type": "application/json"},
                 json={"contents": [{"parts": [{"text": sys_msg}]}]},
-                timeout=12,
+                timeout=8,
             )
             r.raise_for_status()
             parts = (((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
@@ -760,13 +775,13 @@ def _generate_with_pollinations(prompt):
     encoded = quote(prompt, safe="")
     if poll_key:
         try:
-            r = requests.get(f"https://gen.pollinations.ai/image/{encoded}", params={"model": poll_model, "width": 768, "height": 768, "nologo": "true"}, headers={"Authorization": f"Bearer {poll_key}", **HEADERS}, timeout=35)
+            r = requests.get(f"https://gen.pollinations.ai/image/{encoded}", params={"model": poll_model, "width": 768, "height": 768, "nologo": "true"}, headers={"Authorization": f"Bearer {poll_key}", **HEADERS}, timeout=25)
             if r.ok and "image/" in (r.headers.get("Content-Type") or "").lower() and len(r.content) > 512:
                 return f"data:{r.headers.get('Content-Type')};base64,{base64.b64encode(r.content).decode('ascii')}", f"Pollinations ({poll_model})"
         except Exception:
             pass
     try:
-        r = requests.get(f"https://image.pollinations.ai/prompt/{encoded}", params={"width": 768, "height": 768, "nologo": "true"}, headers=HEADERS, timeout=35)
+        r = requests.get(f"https://image.pollinations.ai/prompt/{encoded}", params={"width": 768, "height": 768, "nologo": "true"}, headers=HEADERS, timeout=25)
         if r.ok and "image/" in (r.headers.get("Content-Type") or "").lower() and len(r.content) > 512:
             return f"data:{r.headers.get('Content-Type')};base64,{base64.b64encode(r.content).decode('ascii')}", "Pollinations Classic"
     except Exception:
@@ -791,6 +806,11 @@ def compute_diff(host, current_cards, current_broken_games):
     if new_broken:
         parts.append(f"{new_broken} oyun")
     return " | ".join(parts) if parts else "Değişiklik Yok"
+
+
+@app.errorhandler(Exception)
+def handle_any_error(err):
+    return jsonify({"error": f"Sunucu hatası: {str(err)[:180]}"}), 500
 
 
 @app.route("/")
@@ -834,21 +854,25 @@ def api_creative_variant():
 @app.route("/api/inspect", methods=["POST"])
 def api_inspect():
     started = time.monotonic()
+    max_seconds = 22.0
     body = request.get_json(silent=True) or {}
     raw_url = (body.get("url") or "").strip()
     sms_ep = (body.get("sms_endpoint") or "").strip()
-    game_limit = max(1, min(15, int(body.get("game_limit") or 6)))
+    try:
+        game_limit = max(1, min(15, int(body.get("game_limit") or 6)))
+    except Exception:
+        game_limit = 6
     if not raw_url:
         return jsonify({"error": "Site adresi gir."}), 400
     if not raw_url.startswith(("http://", "https://")):
         raw_url = "https://" + raw_url
     try:
-        page = requests.get(raw_url, timeout=8, headers=HEADERS)
+        page = requests.get(raw_url, timeout=7, headers=HEADERS)
         page.raise_for_status()
     except Exception as e:
         return jsonify({"error": f"Siteye ulaşılamıyor ({str(e)[:90]})."}), 400
 
-    soup = BeautifulSoup(page.text, "html.parser")
+    soup = BeautifulSoup(page.text or "", "html.parser")
     icons = extract_site_icons(soup, page.url)
 
     real_broken_links, spa_buttons, link_targets, seen_links = [], [], [], set()
@@ -858,16 +882,23 @@ def api_inspect():
             real_broken_links.append((label, detail))
         elif kind == "spa":
             spa_buttons.append((label, detail))
-        elif kind == "probe" and full and full not in seen_links and len(link_targets) < 20:
+        elif kind == "probe" and full and full not in seen_links and len(link_targets) < 16:
             seen_links.add(full)
             link_targets.append((label, full))
 
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        fut_map = {ex.submit(probe_url, u): lbl for lbl, u in link_targets}
-        for fut in as_completed(fut_map, timeout=6):
-            code = fut.result(timeout=1)
-            if code == 0 or code >= 400:
-                real_broken_links.append((fut_map[fut], f"HTTP {code}"))
+    if link_targets and (time.monotonic() - started) < max_seconds - 8:
+        try:
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                fut_map = {ex.submit(probe_url, u): lbl for lbl, u in link_targets}
+                for fut in as_completed(fut_map, timeout=5):
+                    try:
+                        code = fut.result(timeout=1)
+                        if code == 0 or code >= 400:
+                            real_broken_links.append((fut_map[fut], f"HTTP {code}"))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     review_cards, broken_games, creative_ideas = [], [], []
     provider_stats = defaultdict(lambda: {"total": 0, "failed": 0})
@@ -912,18 +943,24 @@ def api_inspect():
         if g_url and kind == "game" and len(game_targets) < game_limit:
             game_targets.append((title, provider, g_url))
 
-    if game_targets:
-        with ThreadPoolExecutor(max_workers=4) as ex:
-            futs = {ex.submit(probe_game_launch, u): (t, p) for t, p, u in game_targets}
-            for fut in as_completed(futs, timeout=7):
-                t, p = futs[fut]
-                ok, reason = fut.result(timeout=1)
-                if not ok:
-                    broken_games.append((t, p, reason))
+    if game_targets and (time.monotonic() - started) < max_seconds - 4:
+        try:
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                futs = {ex.submit(probe_game_launch, u): (t, p) for t, p, u in game_targets}
+                for fut in as_completed(futs, timeout=6):
+                    t, p = futs[fut]
+                    try:
+                        ok, reason = fut.result(timeout=1)
+                        if not ok:
+                            broken_games.append((t, p, reason))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     host = urlparse(page.url).netloc
     diff_summary = compute_diff(host, [(r[0], r[3]) for r in card_records], [g for g, _, _ in broken_games])
-    sms_short, sms_detail = check_sms(soup, page.text, page.url, sms_ep)
+    sms_short, sms_detail = check_sms(soup, page.text or "", page.url, sms_ep)
     score = max(0, 100 - min(80, len(real_broken_links) * 8 + len(review_cards) * 3 + len(broken_games) * 7))
 
     findings = []
