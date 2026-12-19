@@ -32,6 +32,8 @@ ERROR_KEYWORDS = (
     "game not available", "provider error", "under maintenance",
     "temporarily unavailable", "session expired", "launch error",
     "saglayici hatasi", "bakimda", "oyun bulunamadi", "geo blocked",
+    "launch_url\":null", "launch_url\": null", "invalid_session",
+    "maintenance_mode", "game_disabled",
 )
 
 NAV_WORDS = {
@@ -55,6 +57,38 @@ GENERIC_ICON_WORDS = {
     "icon", "logo", "banner", "thumb", "menu", "nav", "egt", "evolution",
     "pragmatic", "netent", "playtech", "live", "casino", "games", "game",
     "cdn", "assets", "uploads", "images", "img", "webp", "jpg", "png",
+}
+
+TYPO_MAP = {
+    "yanlis": "yanlış",
+    "icin": "için",
+    "lutfen": "lütfen",
+    "tesekkur": "teşekkür",
+    "tesekkurler": "teşekkürler",
+    "odeme": "ödeme",
+    "odemeler": "ödemeler",
+    "girisi": "girişi",
+    "kayit": "kayıt",
+    "guvenlik": "güvenlik",
+    "guvenli": "güvenli",
+    "yarisma": "yarışma",
+    "cekilis": "çekiliş",
+    "odul": "ödül",
+    "oduller": "ödüller",
+    "uyelik": "üyelik",
+    "sifre": "şifre",
+    "hesabim": "hesabım",
+    "canli": "canlı",
+    "hosgeldin": "hoş geldin",
+    "hos geldiniz": "hoş geldiniz",
+    "yatirim": "yatırım",
+    "yatirimlar": "yatırımlar",
+    "baglanti": "bağlantı",
+    "erisim": "erişim",
+    "kampanya": "kampanya",
+    "promosyon": "promosyon",
+    "bonusu": "bonusu",
+    "destek": "destek",
 }
 
 LAST_AUDIT_SNAPSHOT = {}
@@ -117,8 +151,8 @@ HTML_PAGE = r"""<!doctype html>
       border: 1px solid rgba(212,175,55,0.45); border-radius: 12px; padding: 14px 16px;
       margin-bottom: 16px; font-size: 15px; line-height: 1.5;
     }
-    .cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 18px; }
-    @media (max-width: 1050px) { .cards { grid-template-columns: repeat(2, 1fr); } }
+    .cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 18px; }
+    @media (max-width: 1100px) { .cards { grid-template-columns: repeat(2, 1fr); } }
     .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
     .card .k { font-size: 11.5px; color: var(--muted); }
     .card .v { font-size: 21px; font-weight: 800; margin-top: 4px; }
@@ -190,7 +224,7 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <div>
           <h1>M Control Tower — Denetim &amp; Prompt Motoru</h1>
-          <p class="sub">Dinamik domain tarama, ikon/afiş/vitrin oto-prompt üretimi (İngilizce model formatı) ve versiyon uyuşmazlık kontrolü.</p>
+          <p class="sub">Ağırlıklı oyun açılış (×12), ad/görsel uyuşmazlığı (×8), yazım hatası (×4) ve İngilizce oto-prompt motoru.</p>
         </div>
       </div>
       <div class="badges">
@@ -202,7 +236,7 @@ HTML_PAGE = r"""<!doctype html>
     <div class="inputs">
       <input id="siteUrl" value="site.com" placeholder="site.com">
       <input id="smsEndpoint" placeholder="SMS/OTP ucu (opsiyonel)">
-      <input id="gameLimit" type="number" min="1" max="15" value="6">
+      <input id="gameLimit" type="number" min="1" max="15" value="8">
     </div>
 
     <div class="actions">
@@ -212,7 +246,7 @@ HTML_PAGE = r"""<!doctype html>
     </div>
 
     <div class="status" id="status"></div>
-    <div class="headline" id="headlineBox">Promptlar dış görsel/revize modellerine uygun İngilizce formatta üretilir; domain alanı sabit değildir.</div>
+    <div class="headline" id="headlineBox">Oyun açılış (×12), ad/görsel uyuşmazlığı (×8) ve yazım hataları (×4) puanlamada ağırlıklı işlenir.</div>
 
     <div class="box">
       <div class="box-h">Görsel Yapıştır / Yükle — Dinamik Oto-Prompt Motoru (EN)</div>
@@ -225,7 +259,7 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <div class="studio-controls">
           <div class="studio-row">
-            <input id="studioTitle" placeholder="Konu / Başlık (örn: Gemini23 veya Slot Turnuvası)">
+            <input id="studioTitle" placeholder="Konu / Başlık (örn: game1x veya Turnuva)">
             <select id="promptMode">
               <option value="icon_3d">3D İkon Yükseltme (Revize)</option>
               <option value="reimagine_img2img">Görsel Revize (Kimlik Korumalı)</option>
@@ -254,10 +288,11 @@ HTML_PAGE = r"""<!doctype html>
 
     <div class="cards">
       <div class="card"><div class="k">Genel Puan</div><div class="v v-ok" id="cScore">-</div></div>
-      <div class="card"><div class="k">Saptanan İkon</div><div class="v v-warn" id="cIcons">-</div></div>
+      <div class="card"><div class="k">Açılmayan Oyun (×12)</div><div class="v v-bad" id="cGameErr">-</div></div>
+      <div class="card"><div class="k">Ad/Görsel Uyumsuz (×8)</div><div class="v v-bad" id="cMismatch">-</div></div>
+      <div class="card"><div class="k">Yazım Hatası (×4)</div><div class="v v-warn" id="cTypos">-</div></div>
       <div class="card"><div class="k">Kırık Link/Buton</div><div class="v v-bad" id="cBroken">-</div></div>
-      <div class="card"><div class="k">Ad/Görsel Uyumsuz</div><div class="v v-warn" id="cMismatch">-</div></div>
-      <div class="card"><div class="k">Açılmayan Oyun</div><div class="v v-bad" id="cGameErr">-</div></div>
+      <div class="card"><div class="k">Saptanan İkon</div><div class="v v-warn" id="cIcons">-</div></div>
     </div>
 
     <div class="box">
@@ -266,7 +301,7 @@ HTML_PAGE = r"""<!doctype html>
     </div>
 
     <div class="box">
-      <div class="box-h">Bulgular &amp; Öncelikler</div>
+      <div class="box-h">Bulgular &amp; Öncelikler (Oyun Açılış, Ad/Görsel Eşleşme, Yazım, Link/Buton)</div>
       <div class="finding-list" id="findingsList"><div style="color:var(--muted);font-size:13px">Henüz tarama yapılmadı.</div></div>
     </div>
 
@@ -292,8 +327,6 @@ HTML_PAGE = r"""<!doctype html>
     let studioImageData = "";
     let studioAspectHint = "16:9";
     let studioToneHint = "obsidian-gold";
-    let lastIcons = [];
-    let lastAds = [];
 
     function setStatus(msg) {
       const el = document.getElementById("status");
@@ -412,10 +445,10 @@ HTML_PAGE = r"""<!doctype html>
       const btn = document.getElementById("btnAudit");
       const url = document.getElementById("siteUrl").value.trim();
       const sms_endpoint = document.getElementById("smsEndpoint").value.trim();
-      const game_limit = parseInt(document.getElementById("gameLimit").value || "6", 10);
+      const game_limit = parseInt(document.getElementById("gameLimit").value || "8", 10);
       if (!url) { setStatus("Site adresi gir."); return; }
       btn.disabled = true;
-      setStatus("Taranıyor...");
+      setStatus("Oyun açılışları, ad/görsel eşleşmesi ve yazım hataları taranıyor...");
       try {
         const res = await fetch("/api/inspect", {
           method: "POST",
@@ -437,18 +470,19 @@ HTML_PAGE = r"""<!doctype html>
         document.getElementById("aiBadge").textContent = "Özet: " + (d.ai_mode || "Sade Türkçe");
         document.getElementById("headlineBox").textContent = d.headline || "";
         document.getElementById("cScore").textContent = (d.score ?? "-") + "/100";
-        document.getElementById("cIcons").textContent = (d.icons || []).length;
-        document.getElementById("cBroken").textContent = (d.counts && d.counts.real_broken_links) ?? 0;
-        document.getElementById("cMismatch").textContent = (d.counts && d.counts.mismatched_games) ?? 0;
         document.getElementById("cGameErr").textContent = (d.counts && d.counts.broken_games) ?? 0;
+        document.getElementById("cMismatch").textContent = (d.counts && d.counts.mismatched_games) ?? 0;
+        document.getElementById("cTypos").textContent = (d.counts && d.counts.typo_issues) ?? 0;
+        document.getElementById("cBroken").textContent = (d.counts && d.counts.real_broken_links) ?? 0;
+        document.getElementById("cIcons").textContent = (d.icons || []).length;
 
-        lastIcons = d.icons || [];
+        const icons = d.icons || [];
         const iconGrid = document.getElementById("iconGrid");
         iconGrid.innerHTML = "";
-        if (!lastIcons.length) {
+        if (!icons.length) {
           iconGrid.innerHTML = "<span style='color:var(--muted);font-size:13px'>İkon bulunamadı.</span>";
         } else {
-          lastIcons.forEach((ic, idx) => {
+          icons.forEach(ic => {
             const card = document.createElement("div");
             card.className = "icon-card";
             card.innerHTML = `
@@ -492,13 +526,13 @@ HTML_PAGE = r"""<!doctype html>
           </div>
         `).join("");
 
-        lastAds = d.creative_ideas || [];
+        const ads = d.creative_ideas || [];
         const adGrid = document.getElementById("adGrid");
         adGrid.innerHTML = "";
-        if (!lastAds.length) {
+        if (!ads.length) {
           adGrid.innerHTML = "<span style='color:var(--muted);font-size:13px'>Revize kartı çıkmadı.</span>";
         } else {
-          lastAds.forEach(ad => {
+          ads.forEach(ad => {
             const card = document.createElement("div");
             card.className = "ad-card";
             card.innerHTML = `
@@ -600,16 +634,67 @@ def check_title_image_mismatch(title, img_url, img_alt=""):
     file_toks, title_toks = tokens(file_name), tokens(title)
     title_nums = extract_numbers(title)
     img_nums = extract_numbers(f"{file_name} {img_alt}")
-    if title_nums and img_nums and title_nums != img_nums:
-        return True, "Versiyon / Sayı Uyuşmazlığı", f"'{title}' ({','.join(title_nums)}) != '{file_name}' ({','.join(img_nums)})"
+
     t_comp, f_comp = compact_alnum(title), compact_alnum(file_name)
+    if len(t_comp) >= 3 and len(f_comp) >= 3:
+        if t_comp != f_comp and (t_comp.startswith(f_comp) or f_comp.startswith(t_comp) or t_comp in f_comp or f_comp in t_comp):
+            diff_part = f_comp.replace(t_comp, "", 1) if t_comp in f_comp else t_comp.replace(f_comp, "", 1)
+            return True, "Sonek / Versiyon Uyuşmazlığı (×8)", (
+                f"Başlık '{title}' ile görsel '{file_name}' kökleri uyuşmuyor (eksik/fazla ek: '{diff_part or '?'}')."
+            ), 8
+
+    if title_nums and img_nums and title_nums != img_nums:
+        return True, "Versiyon / Sayı Uyuşmazlığı (×8)", (
+            f"'{title}' ({','.join(title_nums)}) != '{file_name}' ({','.join(img_nums)})"
+        ), 8
+
     if len(t_comp) >= 4 and len(f_comp) >= 3:
         ratio = difflib.SequenceMatcher(None, t_comp, f_comp).ratio()
         if (t_comp in f_comp or f_comp in t_comp) and t_comp != f_comp and ratio < 0.96:
-            return True, "Ad-Görsel Eksik/Fazla Karakter", f"'{title}' ile '{file_name}' birebir aynı değil."
+            return True, "Ad-Görsel Eksik/Fazla Karakter (×8)", f"'{title}' ile '{file_name}' birebir aynı değil.", 8
+
     if file_toks and not file_toks.issubset(GENERIC_ICON_WORDS) and title_toks and not (title_toks & file_toks):
-        return True, "Ad-Görsel Uyuşmazlığı", f"Kart '{title}', dosya '{file_name}'."
-    return False, "", ""
+        return True, "Ad-Görsel Uyuşmazlığı (×5)", f"Kart '{title}', dosya '{file_name}'.", 5
+
+    return False, "", "", 0
+
+
+def scan_typos(soup):
+    issues, seen = [], set()
+    candidates = []
+    for tag in soup.find_all(["title", "h1", "h2", "h3", "h4", "p", "li", "button", "a", "span", "label"])[:450]:
+        txt = re.sub(r"\s+", " ", tag.get_text(" ", strip=True)).strip()
+        if 2 <= len(txt) <= 220:
+            candidates.append((tag.name, txt))
+    for meta in soup.find_all("meta"):
+        if (meta.get("name") or "").lower() == "description" and meta.get("content"):
+            candidates.append(("meta", meta["content"].strip()))
+    for el in soup.find_all(["img", "input"])[:120]:
+        for attr in ("alt", "placeholder", "aria-label"):
+            val = (el.get(attr) or "").strip()
+            if len(val) >= 3:
+                candidates.append((attr, val))
+
+    for src_tag, txt in candidates:
+        low = txt.lower()
+        found_fixes = []
+        if "\ufffd" in txt or re.search(r"[ÃÄÅ][A-Za-z0-9]", txt) or "â€" in txt:
+            found_fixes.append("bozuk karakter (encoding)")
+        if re.search(r"\s+[.,!?;:]", txt) or re.search(r" {2,}", txt):
+            found_fixes.append("boşluk/noktalama")
+        if re.search(r"\b([a-zçğıöşü]{2,})\s+\1\b", low):
+            found_fixes.append("tekrarlanan kelime")
+        for w in re.findall(r"[a-zçğıöşü]+", low):
+            if w in TYPO_MAP and w != TYPO_MAP[w]:
+                found_fixes.append(f"'{w}' -> '{TYPO_MAP[w]}'")
+        if found_fixes:
+            key = f"{txt[:45]}|{'|'.join(found_fixes[:2])}"
+            if key not in seen:
+                seen.add(key)
+                issues.append((txt[:65], f"[{src_tag}] " + ", ".join(found_fixes[:3])))
+        if len(issues) >= 30:
+            break
+    return issues
 
 
 def build_prompt_en(title, mode="icon_3d", quality="ultra", aspect_hint="16:9", tone_hint="obsidian-gold"):
@@ -696,24 +781,30 @@ def probe_url(u, timeout=3.0):
         return 0
 
 
-def probe_game_launch(game_url, timeout=4.0):
+def probe_game_launch(game_url, timeout=4.5):
     try:
         r = requests.get(game_url, timeout=timeout, allow_redirects=True, headers=HEADERS)
         if r.status_code >= 400:
             return False, f"HTTP {r.status_code}"
-        body = (r.text or "")[:10000].lower()
+        raw_body = r.text or ""
+        if len(raw_body.strip()) < 40:
+            return False, "boş açılış yanıtı"
+        body = raw_body[:15000].lower()
         for kw in ERROR_KEYWORDS:
             if kw in body:
-                return False, kw
-        soup = BeautifulSoup(r.text or "", "html.parser")
+                return False, f"hata sinyali: {kw}"
+        soup = BeautifulSoup(raw_body, "html.parser")
         iframe = soup.find("iframe", src=True)
         if iframe:
-            icode = probe_url(urljoin(r.url, iframe["src"].strip()), timeout=3.0)
+            isrc = iframe["src"].strip()
+            if not isrc or isrc.startswith("about:blank"):
+                return False, "boş oyun iframe"
+            icode = probe_url(urljoin(r.url, isrc), timeout=3.0)
             if icode == 0 or icode >= 400:
-                return False, "iframe hatası"
+                return False, f"iframe HTTP {icode}"
         return True, "ok"
     except Exception:
-        return False, "zaman aşımı"
+        return False, "açılış zaman aşımı"
 
 
 def classify_link(el, base_url):
@@ -769,7 +860,7 @@ def build_human_summary(payload, findings):
                 return f"Gemini ({gem_model})", txt
         except Exception:
             pass
-    return "Sade Türkçe", f"Puan: {payload['score']}/100 | Kırık: {payload['counts']['real_broken_links']} | Uyumsuz: {payload['counts']['mismatched_games']}"
+    return "Sade Türkçe", f"Puan: {payload['score']}/100 | Oyun: {payload['counts']['broken_games']} | Eşleşme: {payload['counts']['mismatched_games']} | Yazım: {payload['counts']['typo_issues']}"
 
 
 def _generate_with_magic_hour_sdk(title, prompt):
@@ -822,12 +913,13 @@ def _generate_with_pollinations(prompt):
 
 
 def compute_diff(host, current_cards, current_broken_games):
-    prev = LAST_AUDIT_SNAPSHOT.get(host)
+    project_key = re.sub(r"\d+", "", (host or "").lower()) or host
+    prev = LAST_AUDIT_SNAPSHOT.get(project_key)
     curr_sig = {
         "cards": {hashlib.sha1(f"{t}|{img}".encode("utf-8")).hexdigest() for t, img in current_cards},
         "broken_games": set(current_broken_games),
     }
-    LAST_AUDIT_SNAPSHOT[host] = curr_sig
+    LAST_AUDIT_SNAPSHOT[project_key] = curr_sig
     if not prev:
         return "İlk Tarama"
     new_cards = len(curr_sig["cards"] - prev["cards"])
@@ -886,14 +978,14 @@ def api_creative_variant():
 @app.route("/api/inspect", methods=["POST"])
 def api_inspect():
     started = time.monotonic()
-    max_seconds = 22.0
+    max_seconds = 24.0
     body = request.get_json(silent=True) or {}
     raw_url = (body.get("url") or "").strip()
     sms_ep = (body.get("sms_endpoint") or "").strip()
     try:
-        game_limit = max(1, min(15, int(body.get("game_limit") or 6)))
+        game_limit = max(1, min(15, int(body.get("game_limit") or 8)))
     except Exception:
-        game_limit = 6
+        game_limit = 8
     if not raw_url:
         return jsonify({"error": "Site adresi gir."}), 400
     if not raw_url.startswith(("http://", "https://")):
@@ -906,6 +998,7 @@ def api_inspect():
 
     soup = BeautifulSoup(page.text or "", "html.parser")
     icons = extract_site_icons(soup, page.url)
+    typo_issues = scan_typos(soup)
 
     real_broken_links, spa_buttons, link_targets, seen_links = [], [], [], set()
     for el in soup.find_all(["a", "button"])[:140]:
@@ -918,7 +1011,7 @@ def api_inspect():
             seen_links.add(full)
             link_targets.append((label, full))
 
-    if link_targets and (time.monotonic() - started) < max_seconds - 8:
+    if link_targets and (time.monotonic() - started) < max_seconds - 9:
         try:
             with ThreadPoolExecutor(max_workers=6) as ex:
                 fut_map = {ex.submit(probe_url, u): lbl for lbl, u in link_targets}
@@ -935,6 +1028,7 @@ def api_inspect():
     review_cards, broken_games, creative_ideas = [], [], []
     provider_stats = defaultdict(lambda: {"total": 0, "failed": 0})
     seen_games, card_records, game_targets = set(), [], []
+    mismatch_penalty_total = 0
 
     for card in soup.select("[class*='game'], [class*='slot'], [data-game], [data-provider], article, .card")[:120]:
         img = card.find("img")
@@ -959,12 +1053,14 @@ def api_inspect():
         kind = classify_card_kind(title, full_img)
         issue_flag, mismatch = "", False
         if kind == "game" and is_suspicious_title(title):
-            issue_flag, mismatch = "Hatalı Oyun Adı", True
+            issue_flag, mismatch = "Hatalı Oyun Adı (×8)", True
+            mismatch_penalty_total += 8
             review_cards.append((title, "Başlık bozuk/boş"))
         if kind == "game" and full_img:
-            is_mis, mis_flag, mis_detail = check_title_image_mismatch(title, full_img, img_alt)
+            is_mis, mis_flag, mis_detail, mis_weight = check_title_image_mismatch(title, full_img, img_alt)
             if is_mis:
                 issue_flag, mismatch = mis_flag, True
+                mismatch_penalty_total += mis_weight
                 review_cards.append((title, mis_detail))
         if (kind == "banner" or mismatch) and len(creative_ideas) < 8:
             mode = "vitrin_fix" if mismatch else "banner_16_9"
@@ -977,14 +1073,15 @@ def api_inspect():
 
     if game_targets and (time.monotonic() - started) < max_seconds - 4:
         try:
-            with ThreadPoolExecutor(max_workers=4) as ex:
+            with ThreadPoolExecutor(max_workers=5) as ex:
                 futs = {ex.submit(probe_game_launch, u): (t, p) for t, p, u in game_targets}
-                for fut in as_completed(futs, timeout=6):
+                for fut in as_completed(futs, timeout=8):
                     t, p = futs[fut]
                     try:
                         ok, reason = fut.result(timeout=1)
                         if not ok:
                             broken_games.append((t, p, reason))
+                            provider_stats[p]["failed"] += 1
                     except Exception:
                         pass
         except Exception:
@@ -993,22 +1090,62 @@ def api_inspect():
     host = urlparse(page.url).netloc
     diff_summary = compute_diff(host, [(r[0], r[3]) for r in card_records], [g for g, _, _ in broken_games])
     sms_short, sms_detail = check_sms(soup, page.text or "", page.url, sms_ep)
-    score = max(0, 100 - min(80, len(real_broken_links) * 8 + len(review_cards) * 3 + len(broken_games) * 7))
+
+    weighted_penalty = (
+        len(broken_games) * 12
+        + mismatch_penalty_total
+        + len(typo_issues) * 4
+        + len(real_broken_links) * 6
+    )
+    score = max(0, 100 - min(95, weighted_penalty))
 
     findings = []
-    if real_broken_links:
-        findings.append({"level": "crit", "tag": "Link", "title": f"{len(real_broken_links)} kırık link/buton", "detail": ", ".join(x[0] for x in real_broken_links[:5]), "action": "Yönlendirmeleri güncelle."})
     if broken_games:
-        findings.append({"level": "crit", "tag": "Oyun", "title": f"{len(broken_games)} açılmayan oyun", "detail": ", ".join(f"{g} ({r})" for g, _, r in broken_games[:4]), "action": "Sağlayıcıyı kontrol et."})
+        hot_providers = [f"{p} ({st['failed']}/{st['total']})" for p, st in provider_stats.items() if st["failed"] >= 2]
+        prov_note = f" | Sağlayıcı alarmı: {', '.join(hot_providers[:3])}" if hot_providers else ""
+        findings.append({
+            "level": "crit", "tag": "Oyun Açılış (×12)",
+            "title": f"{len(broken_games)} oyunda açılış/launch hatası",
+            "detail": ", ".join(f"{g} [{r}]" for g, _, r in broken_games[:5]) + prov_note,
+            "action": "Sağlayıcı durumunu, iframe kaynağını ve yedek masayı kontrol et.",
+        })
     if review_cards:
-        findings.append({"level": "", "tag": "Uyumsuzluk", "title": f"{len(review_cards)} ad/görsel uyuşmazlığı", "detail": ", ".join(f"{g}: {d}" for g, d in review_cards[:3]), "action": "İsim ve versiyon numarasını eşitle."})
+        findings.append({
+            "level": "crit", "tag": "Ad/Görsel (×8)",
+            "title": f"{len(review_cards)} oyunda ad/sonek/görsel uyuşmazlığı",
+            "detail": ", ".join(f"{g}: {d}" for g, d in review_cards[:4]),
+            "action": "Başlıktaki ek/versiyonu (örn. game1x vs Game1) ve görseli eşitle.",
+        })
+    if typo_issues:
+        findings.append({
+            "level": "crit", "tag": "Yazım (×4)",
+            "title": f"{len(typo_issues)} yazım/karakter/imla hatası",
+            "detail": "; ".join(f"{t} → {fix}" for t, fix in typo_issues[:4]),
+            "action": "Başlık, meta, alt ve buton metinlerindeki imla/encoding hatalarını düzelt.",
+        })
+    if real_broken_links:
+        findings.append({
+            "level": "crit", "tag": "Link/Buton",
+            "title": f"{len(real_broken_links)} kırık link/buton",
+            "detail": ", ".join(x[0] for x in real_broken_links[:5]),
+            "action": "Pasif butonları veya hatalı yönlendirmeleri düzelt.",
+        })
     findings.append({"level": "info", "tag": "SMS", "title": f"SMS: {sms_short}", "detail": sms_detail, "action": "Test numarasıyla doğrula."})
 
     counts = {
         "real_broken_links": len(real_broken_links), "spa_buttons": len(spa_buttons),
         "mismatched_games": len(review_cards), "broken_games": len(broken_games),
+        "typo_issues": len(typo_issues),
     }
     tsv_rows = ["Önem\tAlan\tBaşlık\tDetay\tPrompt"]
+    for g, p, r in broken_games[:25]:
+        tsv_rows.append(f"Kritik (×12)\tOyun Açılış\t{g}\t{r} ({p})\tSağlayıcı/iframe kontrol et")
+    for g, d in review_cards[:25]:
+        tsv_rows.append(f"Yüksek (×8)\tAd/Görsel\t{g}\t{d}\tBaşlık ve görsel versiyonunu eşitle")
+    for t, fix in typo_issues[:30]:
+        tsv_rows.append(f"Yüksek (×4)\tYazım\t{t}\t{fix}\tİmla ve karakter düzeltmesi yap")
+    for lbl, det in real_broken_links[:25]:
+        tsv_rows.append(f"Yüksek\tLink/Buton\t{lbl}\t{det}\tYönlendirmeyi düzelt")
     for ic in icons:
         tsv_rows.append(f"İkon\t{ic['source_type']}\t{ic['name']}\tEN Prompt\t{ic['icon_prompt']}")
     for ad in creative_ideas:
@@ -1017,8 +1154,8 @@ def api_inspect():
     payload = {
         "url": page.url, "score": score, "counts": counts, "icons": icons,
         "diff_summary": diff_summary, "findings": findings, "creative_ideas": creative_ideas,
-        "headline": f"{host} — Puan: {score}/100 | İkon: {len(icons)} | Değişen: {diff_summary}",
-        "manager_note": f"{host} | Puan {score}/100 | Kırık {len(real_broken_links)} | Uyumsuz {len(review_cards)} | SMS {sms_short}",
+        "headline": f"{host} — Puan: {score}/100 | Oyun (×12): {len(broken_games)} | Eşleşme (×8): {len(review_cards)} | Yazım (×4): {len(typo_issues)} | Kırık: {len(real_broken_links)}",
+        "manager_note": f"{host} | Puan {score}/100 | Oyun {len(broken_games)} | Eşleşme {len(review_cards)} | Yazım {len(typo_issues)} | Kırık {len(real_broken_links)} | SMS {sms_short}",
         "tsv": "\n".join(tsv_rows), "elapsed_sec": round(time.monotonic() - started, 2),
     }
     ai_mode, ai_summary = build_human_summary(payload, findings)
