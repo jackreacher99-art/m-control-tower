@@ -1,3 +1,4 @@
+import base64
 import os
 import re
 import time
@@ -102,7 +103,7 @@ HTML_PAGE = """<!doctype html>
     .btn-gold { background: linear-gradient(135deg, #e5c158, #b88b1d); color: #090b0f; }
     .btn-ok { background: var(--ok); color: #062111; }
     .btn-ghost { background: #151922; color: var(--gold-soft); border: 1px solid rgba(212, 175, 55, 0.35); }
-    .btn-mini { padding: 6px 10px; font-size: 12px; border-radius: 8px; margin-top: 8px; }
+    .btn-mini { padding: 6px 10px; font-size: 12px; border-radius: 8px; margin-top: 4px; }
     .status { font-size: 13px; color: var(--gold-soft); min-height: 20px; margin-bottom: 14px; }
     .headline {
       background: linear-gradient(90deg, rgba(212,175,55,0.14), rgba(16,20,28,0.9));
@@ -150,6 +151,7 @@ HTML_PAGE = """<!doctype html>
       font-size: 11.5px; color: var(--gold-soft); background: #0b0e14;
       border: 1px dashed rgba(212,175,55,0.35); border-radius: 8px; padding: 8px;
     }
+    .ad-src { font-size: 11px; color: var(--ok); }
     .grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 14px; }
     @media (max-width: 920px) { .grid { grid-template-columns: 1fr; } }
     pre {
@@ -266,9 +268,9 @@ HTML_PAGE = """<!doctype html>
         const findings = d.findings || [];
         document.getElementById("findingsList").innerHTML = findings.map(f => `
           <div class="finding ${f.level}">
-            <div class="finding-top"><span>${f.title}</span><span>${f.tag}</span></div>
-            <div class="finding-desc">${f.detail}</div>
-            <div class="finding-act">Yapılacak: ${f.action}</div>
+            <div class="finding-top"><span>${escapeHtml(f.title)}</span><span>${escapeHtml(f.tag)}</span></div>
+            <div class="finding-desc">${escapeHtml(f.detail)}</div>
+            <div class="finding-act">Yapılacak: ${escapeHtml(f.action)}</div>
           </div>
         `).join("");
 
@@ -276,7 +278,7 @@ HTML_PAGE = """<!doctype html>
         document.getElementById("ssGrid").innerHTML = shots.length
           ? shots.map(s => `
               <div class="ss-card">
-                <img src="${s.image_url}" alt="${escapeHtml(s.title)}" onerror="this.style.opacity=0.2">
+                <img src="${escapeHtml(s.image_url)}" alt="${escapeHtml(s.title)}" onerror="this.style.opacity=0.2">
                 <div class="ss-tag">${escapeHtml(s.kind)}</div>
                 <div style="font-weight:700;font-size:13.5px;margin-top:6px;color:#f5f2e8">${escapeHtml(s.title)}</div>
                 <div style="font-size:12px;color:#a4a9b3;margin-top:4px;line-height:1.45">${escapeHtml(s.reason)}</div>
@@ -289,9 +291,10 @@ HTML_PAGE = """<!doctype html>
           ? ads.map((ad, idx) => `
               <div class="ad-card">
                 <div class="ad-imgs">
-                  <img src="${ad.image_url}" alt="${escapeHtml(ad.title)}" onerror="this.style.opacity=0.2">
+                  <img src="${escapeHtml(ad.image_url)}" alt="${escapeHtml(ad.title)}" onerror="this.style.opacity=0.2">
                   <div class="ad-placeholder" id="genBox_${idx}">Örnek görsel için aşağıdaki butona bas</div>
                 </div>
+                <div class="ad-src" id="genSrc_${idx}"></div>
                 <div style="font-weight:700;font-size:13.5px;color:#f3d678">${escapeHtml(ad.title)}</div>
                 <div style="font-size:12px;color:#a4a9b3">${escapeHtml(ad.critique)}</div>
                 <ul class="ad-ideas">
@@ -317,7 +320,7 @@ HTML_PAGE = """<!doctype html>
     }
 
     function escapeHtml(str) {
-      return String(str || "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[m]));
+      return String(str || "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;","'":"&#39;" }[m]));
     }
 
     function copyText(idx) {
@@ -330,8 +333,10 @@ HTML_PAGE = """<!doctype html>
     async function generateVariant(idx) {
       const ad = (window.__lastAds || [])[idx];
       const box = document.getElementById("genBox_" + idx);
+      const srcEl = document.getElementById("genSrc_" + idx);
       if (!ad || !box) return;
       box.textContent = "Örnek varyant hazırlanıyor...";
+      if (srcEl) srcEl.textContent = "";
       try {
         const res = await fetch("/api/creative-variant", {
           method: "POST",
@@ -341,9 +346,10 @@ HTML_PAGE = """<!doctype html>
         const d = await res.json();
         if (!res.ok) { box.textContent = d.error || "Üretilemedi."; return; }
         if (d.image_data_or_url) {
-          box.outerHTML = `<img src="${d.image_data_or_url}" alt="Örnek varyant" style="width:100%;height:120px;object-fit:cover;border-radius:8px;border:1px solid rgba(212,175,55,0.45)">`;
+          box.outerHTML = `<img id="genBox_${idx}" src="${escapeHtml(d.image_data_or_url)}" alt="Örnek varyant" style="width:100%;height:120px;object-fit:cover;border-radius:8px;border:1px solid rgba(212,175,55,0.45)">`;
+          if (srcEl && d.source) srcEl.textContent = "Kaynak: " + d.source;
         } else {
-          box.textContent = d.note || "API anahtarı eklenince görsel üretilir.";
+          box.textContent = d.note || "Görsel üretilemedi; prompt hazır.";
         }
       } catch (_) {
         box.textContent = "Varyant isteği başarısız.";
@@ -553,42 +559,86 @@ def home():
 @app.route("/api/creative-variant", methods=["POST"])
 def api_creative_variant():
     body = request.get_json(silent=True) or {}
+    title = (body.get("title") or "Kampanya Afişi").strip()
     prompt = (body.get("prompt") or "").strip()
     image_url = (body.get("image_url") or "").strip()
     if not prompt:
         return jsonify({"error": "Prompt eksik."}), 400
 
-    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    # 1. OpenRouter (varsa)
+    or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     img_model = os.environ.get("OPENROUTER_IMAGE_MODEL", "").strip()
-    if api_key and img_model:
+    if or_key and img_model:
         try:
             content = [{"type": "text", "text": prompt}]
             if image_url:
                 content.append({"type": "image_url", "image_url": {"url": image_url}})
             r = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                headers={"Authorization": f"Bearer {or_key}", "Content-Type": "application/json"},
                 json={"model": img_model, "messages": [{"role": "user", "content": content}]},
                 timeout=25,
             )
             r.raise_for_status()
-            data = r.json()
-            msg = (data.get("choices") or [{}])[0].get("message") or {}
+            msg = ((r.json().get("choices") or [{}])[0].get("message") or {})
             images = msg.get("images") or []
             if images and isinstance(images[0], dict):
                 url_out = (images[0].get("image_url") or {}).get("url") or images[0].get("url")
                 if url_out:
-                    return jsonify({"image_data_or_url": url_out})
-        except Exception as e:
-            return jsonify({"error": f"Görsel üretimi başarısız: {str(e)[:90]}"}), 400
+                    return jsonify({"image_data_or_url": url_out, "source": "OpenRouter"})
+        except Exception:
+            pass
 
+    # 2. Cloudflare Workers AI (varsa)
+    cf_token = (os.environ.get("CF_API_KEY") or os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
+    cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
+    cf_model = (os.environ.get("CF_IMAGE_MODEL") or "@cf/black-forest-labs/flux-1-schnell").strip()
+    if cf_token and cf_acc:
+        try:
+            cf_url = f"https://api.cloudflare.com/client/v4/accounts/{cf_acc}/ai/run/{cf_model}"
+            r = requests.post(
+                cf_url,
+                headers={"Authorization": f"Bearer {cf_token}", "Content-Type": "application/json"},
+                json={"prompt": prompt},
+                timeout=30,
+            )
+            if r.ok:
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                if "image/" in ctype:
+                    b64 = base64.b64encode(r.content).decode("ascii")
+                    return jsonify({"image_data_or_url": f"data:{ctype};base64,{b64}", "source": "Cloudflare Workers AI"})
+                data = r.json()
+                res_obj = data.get("result") or {}
+                if isinstance(res_obj, dict) and res_obj.get("image"):
+                    return jsonify({"image_data_or_url": f"data:image/png;base64,{res_obj['image']}", "source": "Cloudflare Workers AI"})
+        except Exception:
+            pass
+
+    # 3. Harici snapshot ucu (varsa)
     shot_api = os.environ.get("SCREENSHOT_API_URL", "").strip()
     if shot_api and image_url:
-        return jsonify({"image_data_or_url": shot_api.replace("{url}", quote(image_url, safe=""))})
+        return jsonify({"image_data_or_url": shot_api.replace("{url}", quote(image_url, safe="")), "source": "Snapshot"})
 
-    return jsonify({
-        "note": "OPENROUTER_IMAGE_MODEL veya SCREENSHOT_API_URL tanımlı değil; prompt kopyalanıp hazır."
-    })
+    # 4. Serper Images fallback (benzer/ilham görseli)
+    serper_key = os.environ.get("SERPER_API_KEY", "").strip()
+    if serper_key:
+        try:
+            r = requests.post(
+                "https://google.serper.dev/images",
+                headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                json={"q": f"{title} dark gold promotional banner design", "num": 3},
+                timeout=10,
+            )
+            if r.ok:
+                imgs = r.json().get("images") or []
+                for item in imgs:
+                    candidate = (item.get("imageUrl") or "").strip()
+                    if candidate.startswith(("http://", "https://")):
+                        return jsonify({"image_data_or_url": candidate, "source": "Serper İlham"})
+        except Exception:
+            pass
+
+    return jsonify({"note": "Görsel üretilemedi; prompt panoya kopyalanıp hazır."})
 
 
 @app.errorhandler(Exception)
