@@ -37,6 +37,13 @@ NAV_WORDS = {
     "kazı kazan", "kazi kazan", "sanal oyunlar", "adil oyunlar",
     "sadakat programı", "sadakat programi", "turnuvalar", "promosyonlar",
     "favorilerim", "son kazananlar", "spor", "casino", "bonus",
+    "yeni oyunlar", "popüler", "populer",
+}
+
+BANNER_WORDS = {
+    "promosyon", "promosyonlar", "çekiliş", "cekilis", "yarışma", "yarisma",
+    "turnuva", "bonus", "hediye", "kampanya", "yılbaşı", "yilbasi", "vip",
+    "hepsini göster", "hepsini goster", "sayfaya git",
 }
 
 GENERIC_ICON_WORDS = {
@@ -50,11 +57,11 @@ HTML_PAGE = """<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>M Control Tower — Vitrin, Oyun & SMS Denetleyici</title>
+  <title>M Control Tower — Sade Denetim Raporu</title>
   <style>
     :root {
       --bg: #07090d; --panel: #10141c; --panel-2: #0b0e14; --border: #2a2416;
-      --gold: #d4af37; --gold-soft: #f3d678; --text: #f5f2e8; --muted: #9fa3ad;
+      --gold: #d4af37; --gold-soft: #f3d678; --text: #f5f2e8; --muted: #a4a9b3;
       --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444;
     }
     * { box-sizing: border-box; }
@@ -96,25 +103,40 @@ HTML_PAGE = """<!doctype html>
     .btn-ok { background: var(--ok); color: #062111; }
     .btn-ghost { background: #151922; color: var(--gold-soft); border: 1px solid rgba(212, 175, 55, 0.35); }
     .status { font-size: 13px; color: var(--gold-soft); min-height: 20px; margin-bottom: 14px; }
+    .headline {
+      background: linear-gradient(90deg, rgba(212,175,55,0.14), rgba(16,20,28,0.9));
+      border: 1px solid rgba(212,175,55,0.45); border-radius: 12px; padding: 14px 16px;
+      margin-bottom: 16px; font-size: 15px; line-height: 1.5; color: var(--text);
+    }
     .cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 18px; }
     @media (max-width: 1050px) { .cards { grid-template-columns: repeat(2, 1fr); } }
     .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
     .card .k { font-size: 11.5px; color: var(--muted); }
-    .card .v { font-size: 22px; font-weight: 800; margin-top: 4px; }
+    .card .v { font-size: 21px; font-weight: 800; margin-top: 4px; }
     .v-ok { color: var(--ok); } .v-warn { color: var(--gold-soft); } .v-bad { color: var(--bad); }
     .box {
       background: var(--panel-2); border: 1px solid rgba(212, 175, 55, 0.25);
       border-radius: 12px; padding: 15px; margin-bottom: 16px;
     }
-    .box-h { font-weight: 700; color: var(--gold-soft); margin-bottom: 8px; font-size: 14px; }
-    .ss-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-bottom: 16px; }
-    .ss-card { background: var(--panel-2); border: 1px solid rgba(239, 68, 68, 0.45); border-radius: 12px; padding: 10px; }
-    .ss-card img { width: 100%; height: 130px; object-fit: cover; border-radius: 8px; background: #06070a; }
+    .box-h { font-weight: 700; color: var(--gold-soft); margin-bottom: 10px; font-size: 14px; }
+    .finding-list { display: grid; gap: 10px; }
+    .finding {
+      background: #101520; border-left: 4px solid var(--gold); border-radius: 8px; padding: 11px 13px;
+    }
+    .finding.crit { border-left-color: var(--bad); }
+    .finding.info { border-left-color: var(--ok); }
+    .finding-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 700; font-size: 13.5px; }
+    .finding-desc { font-size: 13px; color: var(--text); margin-top: 4px; line-height: 1.45; }
+    .finding-act { font-size: 12px; color: var(--gold-soft); margin-top: 4px; }
+    .ss-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+    .ss-card { background: #101520; border: 1px solid rgba(212, 175, 55, 0.45); border-radius: 12px; padding: 10px; }
+    .ss-card img { width: 100%; height: 140px; object-fit: cover; border-radius: 8px; background: #06070a; }
+    .ss-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(212,175,55,0.18); color: var(--gold-soft); margin-top: 8px; }
     .grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 14px; }
     @media (max-width: 920px) { .grid { grid-template-columns: 1fr; } }
     pre {
       margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12.5px;
-      line-height: 1.55; max-height: 460px; overflow: auto;
+      line-height: 1.55; max-height: 440px; overflow: auto;
     }
   </style>
 </head>
@@ -128,53 +150,54 @@ HTML_PAGE = """<!doctype html>
           </svg>
         </div>
         <div>
-          <h1>M Control Tower — Canlı Denetim</h1>
-          <p class="sub">Gerçek kırık linkler, oyun giriş testi, görsel-ad uyuşmazlığı, SMS kontrolü ve Serper bağlamı.</p>
+          <h1>M Control Tower — Sade Denetim Raporu</h1>
+          <p class="sub">Teknik jargonsuz özet, vitrin-banner ayrımı, görsel kıyas kartları, SMS kontrolü ve E-Tablolar çıktısı.</p>
         </div>
       </div>
       <div class="badges">
-        <div class="badge" id="serperBadge">Serper: Kontrol Edilmedi</div>
-        <div class="badge" id="aiBadge">Özet: Hazır</div>
+        <div class="badge" id="serperBadge">Dış Kontrol: Hazır</div>
+        <div class="badge" id="aiBadge">Özet Dili: Sade Türkçe</div>
       </div>
     </div>
 
     <div class="inputs">
       <input id="siteUrl" placeholder="Site URL (örn: https://ornek-site.com)">
-      <input id="smsEndpoint" placeholder="SMS/OTP Endpoint (opsiyonel; boşsa form aranır)">
+      <input id="smsEndpoint" placeholder="SMS/OTP Ucu (opsiyonel; boşsa sayfa taranır)">
       <input id="gameLimit" type="number" min="1" max="15" value="6" placeholder="Oyun testi (6)">
     </div>
 
     <div class="actions">
       <button class="btn-gold" onclick="runAudit()">Denetimi Başlat</button>
       <button class="btn-ok" onclick="copyBox('tsvOut')">E-Tabloya (TSV) Kopyala</button>
-      <button class="btn-ghost" onclick="copyBox('reportOut')">Raporu Kopyala</button>
+      <button class="btn-ghost" onclick="copyManagerNote()">Yönetici Mesajı Kopyala</button>
     </div>
 
     <div class="status" id="status"></div>
+    <div class="headline" id="headlineBox">Denetim başlatıldığında ilk cümlede sitenin genel sağlık durumunu göreceksin.</div>
 
     <div class="cards">
-      <div class="card"><div class="k">Sağlık Skoru</div><div class="v v-ok" id="cScore">-</div></div>
-      <div class="card"><div class="k">Gerçek Kırık</div><div class="v v-bad" id="cBroken">-</div></div>
-      <div class="card"><div class="k">SPA/JS Buton</div><div class="v v-warn" id="cSpa">-</div></div>
-      <div class="card"><div class="k">Görsel Uyuşmazlık</div><div class="v v-bad" id="cMismatch">-</div></div>
-      <div class="card"><div class="k">Oyun Giriş Hatası</div><div class="v v-bad" id="cGameErr">-</div></div>
-      <div class="card"><div class="k">SMS Durumu</div><div class="v v-warn" id="cSms" style="font-size:14px">-</div></div>
+      <div class="card"><div class="k">Genel Puan</div><div class="v v-ok" id="cScore">-</div></div>
+      <div class="card"><div class="k">Çalışmayan Link</div><div class="v v-bad" id="cBroken">-</div></div>
+      <div class="card"><div class="k">JS Menü (Normal)</div><div class="v v-warn" id="cSpa">-</div></div>
+      <div class="card"><div class="k">Kontrol Edilecek Kart</div><div class="v v-warn" id="cMismatch">-</div></div>
+      <div class="card"><div class="k">Açılmayan Oyun</div><div class="v v-bad" id="cGameErr">-</div></div>
+      <div class="card"><div class="k">SMS Ucu</div><div class="v v-warn" id="cSms" style="font-size:13px">-</div></div>
     </div>
 
     <div class="box">
-      <div class="box-h">Yönetici Özeti &amp; Serper Bulguları</div>
-      <pre id="summaryOut">Henüz tarama yapılmadı.</pre>
+      <div class="box-h">Herkesin Anlayacağı Özet &amp; Öncelikli Adımlar</div>
+      <div class="finding-list" id="findingsList"><div style="color:var(--muted);font-size:13px">Henüz tarama yapılmadı.</div></div>
     </div>
 
     <div class="box">
-      <div class="box-h">Hatalı / Uyuşmayan Oyun Önizlemeleri</div>
-      <div class="ss-grid" id="ssGrid"><span style="color:var(--muted);font-size:13px">Kayıt yok.</span></div>
+      <div class="box-h">Görsel &amp; Başlık Kıyas Kartları (SS / Önizleme)</div>
+      <div class="ss-grid" id="ssGrid"><span style="color:var(--muted);font-size:13px">İnceleme gerektiren görsel çıkmadı.</span></div>
     </div>
 
     <div class="grid">
       <div class="box">
-        <div class="box-h">Ayrıntılı Rapor</div>
-        <pre id="reportOut"></pre>
+        <div class="box-h">Kısa Yönetici Notu (Paylaşıma Hazır)</div>
+        <pre id="managerNoteOut"></pre>
       </div>
       <div class="box">
         <div class="box-h">E-Tablolar (TSV) — A1 Hücresine Yapıştır</div>
@@ -184,13 +207,15 @@ HTML_PAGE = """<!doctype html>
   </div>
 
   <script>
+    let lastManagerNote = "";
+
     async function runAudit() {
       const url = document.getElementById("siteUrl").value.trim();
       const sms_endpoint = document.getElementById("smsEndpoint").value.trim();
       const game_limit = parseInt(document.getElementById("gameLimit").value || "6", 10);
       const status = document.getElementById("status");
-      if (!url) { status.textContent = "Lütfen bir site URL'si gir."; return; }
-      status.textContent = "Denetim ve Serper araması çalışıyor...";
+      if (!url) { status.textContent = "Lütfen önce bir site adresi gir."; return; }
+      status.textContent = "Site, menüler, oyun açılışları, görseller ve dış durum notları kontrol ediliyor...";
       try {
         const res = await fetch("/api/inspect", {
           method: "POST",
@@ -199,40 +224,49 @@ HTML_PAGE = """<!doctype html>
         });
         const raw = await res.text();
         let d;
-        try {
-          d = JSON.parse(raw);
-        } catch (_) {
-          status.textContent = `Sunucu JSON dönmedi (HTTP ${res.status}): ${raw.slice(0, 160)}`;
+        try { d = JSON.parse(raw); } catch (_) {
+          status.textContent = `Sunucu beklenmeyen yanıt verdi (HTTP ${res.status}).`;
           return;
         }
-        if (!res.ok) { status.textContent = "Hata: " + (d.error || "Tarama başarısız."); return; }
+        if (!res.ok) { status.textContent = "Hata: " + (d.error || "Tarama yapılamadı."); return; }
 
-        document.getElementById("serperBadge").textContent = "Serper: " + d.serper_status;
+        document.getElementById("serperBadge").textContent = "Dış Kontrol: " + d.serper_status;
         document.getElementById("aiBadge").textContent = "Özet: " + d.ai_mode;
+        document.getElementById("headlineBox").textContent = d.headline;
         document.getElementById("cScore").textContent = d.score + "/100";
         document.getElementById("cBroken").textContent = d.counts.real_broken_links;
         document.getElementById("cSpa").textContent = d.counts.spa_buttons;
         document.getElementById("cMismatch").textContent = d.counts.mismatched_games;
         document.getElementById("cGameErr").textContent = d.counts.broken_games;
         document.getElementById("cSms").textContent = d.sms_short;
-        document.getElementById("summaryOut").textContent = d.ai_summary;
-        document.getElementById("reportOut").textContent = d.report;
-        document.getElementById("tsvOut").textContent = d.tsv;
+
+        const findings = d.findings || [];
+        document.getElementById("findingsList").innerHTML = findings.map(f => `
+          <div class="finding ${f.level}">
+            <div class="finding-top"><span>${f.title}</span><span>${f.tag}</span></div>
+            <div class="finding-desc">${f.detail}</div>
+            <div class="finding-act">Yapılacak: ${f.action}</div>
+          </div>
+        `).join("");
 
         const shots = d.screenshots || [];
         document.getElementById("ssGrid").innerHTML = shots.length
           ? shots.map(s => `
               <div class="ss-card">
                 <img src="${s.image_url}" alt="${s.title}" onerror="this.style.opacity=0.2">
-                <div style="font-weight:700;font-size:13px;margin-top:8px;color:#fca5a5">${s.title} (${s.provider})</div>
-                <div style="font-size:12px;color:#9fa3ad;margin-top:4px">${s.reason}</div>
+                <div class="ss-tag">${s.kind}</div>
+                <div style="font-weight:700;font-size:13.5px;margin-top:6px;color:#f5f2e8">${s.title}</div>
+                <div style="font-size:12px;color:#a4a9b3;margin-top:4px;line-height:1.45">${s.reason}</div>
               </div>
             `).join("")
-          : "<span style='color:var(--muted);font-size:13px'>Görsel-ad uyuşmazlığı veya hatalı oyun kaydı bulunamadı.</span>";
+          : "<span style='color:var(--muted);font-size:13px'>İnceleme gerektiren görsel çıkmadı.</span>";
 
+        lastManagerNote = d.manager_note || "";
+        document.getElementById("managerNoteOut").textContent = lastManagerNote;
+        document.getElementById("tsvOut").textContent = d.tsv;
         status.textContent = `Tamamlandı (${d.elapsed_sec} sn).`;
       } catch (e) {
-        status.textContent = "Bağlantı hatası: " + e;
+        status.textContent = "Bağlantı sorunu: " + e;
       }
     }
 
@@ -240,7 +274,13 @@ HTML_PAGE = """<!doctype html>
       const txt = document.getElementById(id).textContent.trim();
       if (!txt) return;
       navigator.clipboard.writeText(txt);
-      document.getElementById("status").textContent = "Panoya kopyalandı. E-Tablolar'da A1'e Ctrl+V yap.";
+      document.getElementById("status").textContent = "Tablo kopyalandı. E-Tablolar'da A1 hücresine Ctrl+V yap.";
+    }
+
+    function copyManagerNote() {
+      if (!lastManagerNote) return;
+      navigator.clipboard.writeText(lastManagerNote);
+      document.getElementById("status").textContent = "Yönetici notu kopyalandı.";
     }
   </script>
 </body>
@@ -249,8 +289,16 @@ HTML_PAGE = """<!doctype html>
 
 
 def tokens(text):
-    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    words = re.findall(r"[a-z0-9çğıöşü]+", (text or "").lower())
     return {w for w in words if len(w) > 2 and w not in GENERIC_ICON_WORDS}
+
+
+def is_banner_or_nav(title, img_url):
+    low = (title or "").lower()
+    if low in NAV_WORDS or any(w in low for w in BANNER_WORDS):
+        return True
+    file_low = os.path.basename(urlparse(img_url or "").path).lower()
+    return any(k in file_low for k in ("banner", "promo", "cekilis", "yilbasi", "products-"))
 
 
 def probe_url(u, timeout=3.5):
@@ -267,41 +315,40 @@ def probe_game_launch(game_url, timeout=4.5):
     try:
         r = requests.get(game_url, timeout=timeout, allow_redirects=True, headers=HEADERS)
         if r.status_code >= 400:
-            return False, f"HTTP {r.status_code}"
+            return False, f"sayfa açılmadı (yanıt kodu {r.status_code})"
         body = (r.text or "")[:10000].lower()
         for kw in ERROR_KEYWORDS:
             if kw in body:
-                return False, f"Açılış hata ifadesi: '{kw}'"
+                return False, f"açılış ekranında '{kw}' uyarısı görünüyor"
         soup = BeautifulSoup(r.text or "", "html.parser")
         iframe = soup.find("iframe", src=True)
         if iframe:
             isrc = urljoin(r.url, iframe["src"].strip())
-            icode, _, ierr = probe_url(isrc, timeout=3.5)
+            icode, _, _ = probe_url(isrc, timeout=3.5)
             if icode == 0 or icode >= 400:
-                return False, f"Iframe açılmadı ({icode} {ierr})".strip()
-        return True, f"OK ({r.status_code})"
-    except Exception as e:
-        return False, f"Bağlantı hatası: {str(e)[:60]}"
+                return False, "oyun penceresi (iframe) yüklenemedi"
+        return True, "açılıyor"
+    except Exception:
+        return False, "bağlantı zaman aşımına uğradı"
 
 
 def classify_link(el, base_url):
-    label = re.sub(r"\s+", " ", el.get_text(" ", strip=True))[:45] or (el.get("aria-label") or "").strip() or "İsimsiz"
+    label = re.sub(r"\s+", " ", el.get_text(" ", strip=True))[:45] or (el.get("aria-label") or "").strip() or "İsimsiz buton"
     href = (el.get("href") or "").strip()
     if el.name == "button":
         if el.has_attr("disabled") or el.get("aria-disabled") == "true":
-            return "broken", label, "Buton disabled", None
-        return "ok", label, "Aktif", None
+            return "broken", label, "buton pasif görünüyor", None
+        return "ok", label, "aktif", None
     if not href or href in ("#", "javascript:void(0)", "javascript:;"):
-        return "spa", label, f"SPA/JS tetikleyici ({href or 'href yok'})", None
+        return "spa", label, "sayfa içi JavaScript menüsü", None
     if href.startswith(("mailto:", "tel:")):
         return "ok", label, href, None
-    full = urljoin(base_url, href)
-    return "probe", label, full, full
+    return "probe", label, urljoin(base_url, href), urljoin(base_url, href)
 
 
 def check_sms(soup, html_text, base_url, custom_endpoint):
     target = (custom_endpoint or "").strip()
-    source = "Manuel endpoint"
+    source = "manuel adres"
     if target and urlparse(target).path in ("", "/") and urlparse(target).netloc == urlparse(base_url).netloc:
         target = ""
     if not target:
@@ -310,31 +357,31 @@ def check_sms(soup, html_text, base_url, custom_endpoint):
             blob = (act + " " + f.get_text(" ", strip=True)).lower()
             if any(k in blob for k in ("sms", "otp", "phone", "telefon", "dogrula", "verify")):
                 target = urljoin(base_url, act) if act else ""
-                source = "SMS/OTP formu"
+                source = "sayfa formu"
                 break
     if not target:
-        m = re.search(r"""["'](/[^"']*(?:sms|otp|verify-phone|send-code)[^"']*)["']""", html_text, re.I)
+        m = re.search(r"""["'](/[^"']*(?:sms|otp|verify-phone|send-code|validatesmscode)[^"']*)["']""", html_text, re.I)
         if m:
             target = urljoin(base_url, m.group(1))
-            source = "API ipucu"
+            source = "doğrulama ucu"
     if not target:
-        return "ENDPOINT YOK", "SMS/OTP endpoint girilmedi; sayfada açık SMS formu bulunamadı."
+        return "KONTROL EDİLEMEDİ", "SMS doğrulama adresi bulunamadı; istersen elle girebilirsin."
     try:
         r = requests.options(target, timeout=3.5, headers=HEADERS)
         code = r.status_code
         if code >= 400:
             code = requests.get(target, timeout=3.5, headers=HEADERS).status_code
         if code in (200, 204, 400, 401, 403, 405, 422):
-            return "AKTİF", f"{source}: {target} (HTTP {code})"
-        return "ŞÜPHELİ", f"{source}: {target} (HTTP {code})"
-    except Exception as e:
-        return "ERİŞİM HATASI", f"{source}: {target} ({str(e)[:60]})"
+            return "UÇ AÇIK (DOĞRULAMA GEREKİR)", f"{source} yanıt veriyor; gerçek SMS iletimi ayrıca test edilmeli."
+        return "DİKKAT", f"{source} beklenmeyen yanıt verdi (kod {code})."
+    except Exception:
+        return "ERİŞİM SORUNU", f"{source} adresine ulaşılamadı."
 
 
 def run_serper(domain, failing_providers):
     api_key = os.environ.get("SERPER_API_KEY", "").strip()
     if not api_key:
-        return "Key Yok", []
+        return "Anahtar Yok", []
     queries = [f"{domain} outage OR maintenance OR status"]
     for prov, *_ in failing_providers[:1]:
         queries.append(f"{prov} server error OR outage")
@@ -350,42 +397,50 @@ def run_serper(domain, failing_providers):
             r.raise_for_status()
             ok_count += 1
             for item in (r.json().get("organic") or [])[:2]:
-                notes.append(f"{q} -> {item.get('title', '')} ({item.get('link', '')})")
-        except Exception as e:
-            notes.append(f"{q} -> Hata: {str(e)[:60]}")
+                host = urlparse(item.get("link", "")).netloc
+                title = (item.get("title") or "").strip()
+                if "downdetector" in host or "statusgator" in host:
+                    notes.append(f"Resmi kesinti kaydı yok; üçüncü parti takip sayfası listelendi ({host}).")
+                else:
+                    notes.append(f"{title} ({host})")
+        except Exception:
+            notes.append("Dış durum araması zaman aşımına uğradı.")
     return (f"Aktif ({ok_count}/{len(queries)})" if ok_count else "Hata"), notes
 
 
-def run_ai_summary(payload):
+def build_human_summary(payload, findings, serper_notes):
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    base_lines = [
+        f"• Site: {payload['url']} — Genel puan: {payload['score']}/100",
+        f"• Çalışmayan link: {payload['counts']['real_broken_links']} | JS menü (normal): {payload['counts']['spa_buttons']}",
+        f"• Açılmayan oyun: {payload['counts']['broken_games']} | Görsel/başlık kontrolü: {payload['counts']['mismatched_games']}",
+        f"• SMS: {payload['sms_short']} ({payload['sms_detail']})",
+    ]
+    if serper_notes:
+        base_lines.append("• Dış not: " + serper_notes[0])
     if not api_key:
-        lines = [
-            f"Hedef: {payload['url']} | Skor: {payload['score']}/100 | Serper: {payload['serper_status']}",
-            f"Gerçek kırık: {payload['counts']['real_broken_links']} | SPA/JS buton (hata değil): {payload['counts']['spa_buttons']}",
-            f"Görsel uyuşmazlığı: {payload['counts']['mismatched_games']} | Eksik görsel: {payload['counts']['missing_images']}",
-            f"Oyun giriş hatası: {payload['counts']['broken_games']} | Hatalı sağlayıcı: {payload['counts']['failing_providers']}",
-            f"SMS: {payload['sms_short']} — {payload['sms_detail']}",
-        ]
-        if payload["serper_notes"]:
-            lines.append("Serper Notları:\n- " + "\n- ".join(payload["serper_notes"]))
-        return "Serper + Kural", "\n".join(lines)
+        return "Sade Türkçe", "\n".join(base_lines)
 
     model = os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o").strip()
+    prompt_txt = "\n".join(f"- {f['title']}: {f['detail']}" for f in findings[:8])
     try:
         r = requests.post(
             "https://openrouter.ai/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json={
                 "model": model,
-                "messages": [{"role": "user", "content": "Şu site denetimini Türkçe, net 3 aksiyonla özetle:\n" + payload["report"][:2800]}],
+                "messages": [{
+                    "role": "user",
+                    "content": "Teknik terim kullanmadan, Türkçe 3 kısa maddeyle site durumunu ve yapılacakları özetle:\n" + prompt_txt,
+                }],
                 "temperature": 0.2,
             },
             timeout=10,
         )
         r.raise_for_status()
-        return f"OpenRouter ({model})", r.json()["choices"][0]["message"]["content"].strip()
-    except Exception as e:
-        return "Fallback", f"AI hatası ({str(e)[:60]}).\n" + payload["report"][:900]
+        return f"AI ({model})", r.json()["choices"][0]["message"]["content"].strip()
+    except Exception:
+        return "Sade Türkçe", "\n".join(base_lines)
 
 
 @app.route("/")
@@ -395,7 +450,7 @@ def home():
 
 @app.errorhandler(Exception)
 def handle_any_error(err):
-    return jsonify({"error": f"Sunucu hatası: {str(err)[:180]}"}), 500
+    return jsonify({"error": f"Beklenmeyen bir sorun oluştu: {str(err)[:160]}"}), 500
 
 
 @app.route("/api/inspect", methods=["POST"])
@@ -412,7 +467,7 @@ def api_inspect():
         game_limit = 6
 
     if not raw_url:
-        return jsonify({"error": "Site URL zorunludur."}), 400
+        return jsonify({"error": "Lütfen bir site adresi gir."}), 400
     if not raw_url.startswith(("http://", "https://")):
         raw_url = "https://" + raw_url
 
@@ -420,13 +475,12 @@ def api_inspect():
         page = requests.get(raw_url, timeout=8, headers=HEADERS)
         page.raise_for_status()
     except Exception as e:
-        return jsonify({"error": f"Site açılamadı: {e}"}), 400
+        return jsonify({"error": f"Siteye şu an ulaşılamıyor ({str(e)[:90]})."}), 400
 
     soup = BeautifulSoup(page.text, "html.parser")
 
     real_broken_links, spa_buttons = [], []
-    link_targets = []
-    seen_links = set()
+    link_targets, seen_links = [], set()
     for el in soup.find_all(["a", "button"])[:140]:
         kind, label, detail, full = classify_link(el, page.url)
         if kind == "broken":
@@ -444,16 +498,15 @@ def api_inspect():
                 break
             lbl, u = fut_map[fut]
             try:
-                code, _, err = fut.result(timeout=1)
+                code, _, _ = fut.result(timeout=1)
                 if code == 0 or code >= 400:
-                    real_broken_links.append((lbl, f"{u} -> HTTP {code} {err}".strip()))
+                    real_broken_links.append((lbl, f"sayfa yanıt vermiyor (kod {code})"))
             except Exception:
                 pass
 
-    missing_images, mismatched_games, broken_games, screenshots = [], [], [], []
+    missing_images, review_cards, broken_games, screenshots = [], [], [], []
     provider_stats = defaultdict(lambda: {"total": 0, "failed": 0, "games": []})
-    seen_games = set()
-    card_records = []
+    seen_games, card_records = set(), []
 
     cards = soup.select("[class*='game'], [class*='slot'], [data-game], [data-provider], article, .card")
     for card in cards[:120]:
@@ -464,12 +517,12 @@ def api_inspect():
         title = (
             card.get("data-game-name") or card.get("data-title")
             or (img.get("alt") if img else "") or (img.get("title") if img else "")
-            or re.sub(r"\s+", " ", card.get_text(" ", strip=True))[:45]
+            or re.sub(r"\s+", " ", card.get_text(" ", strip=True))[:55]
         ).strip()
-        if not title or len(title) < 2 or title in seen_games or title.lower() in NAV_WORDS:
+        if not title or len(title) < 2 or title in seen_games:
             continue
         seen_games.add(title)
-        provider = (card.get("data-provider") or card.get("data-vendor") or "Bilinmeyen").strip()
+        provider = (card.get("data-provider") or card.get("data-vendor") or "Sağlayıcı belirtilmemiş").strip()
         provider_stats[provider]["total"] += 1
 
         src = (img.get("src") or img.get("data-src") or img.get("data-lazy-src") or "").strip() if img else ""
@@ -487,58 +540,67 @@ def api_inspect():
             for fut in as_completed(futs, timeout=6):
                 u = futs[fut]
                 try:
-                    code, _, err = fut.result(timeout=1)
-                    img_status[u] = (code, err)
+                    code, _, _ = fut.result(timeout=1)
+                    img_status[u] = code
                 except Exception:
-                    img_status[u] = (0, "timeout")
+                    img_status[u] = 0
 
     game_targets = []
     for title, provider, has_img, full_img, g_url in card_records:
-        img_mismatch = False
-        if not has_img:
-            missing_images.append((title, provider, "Kartta <img> yok"))
-        elif not full_img:
-            missing_images.append((title, provider, "Görsel src boş"))
+        is_banner = is_banner_or_nav(title, full_img)
+        mismatch = False
+        if not has_img or not full_img:
+            if not is_banner:
+                missing_images.append((title, provider, "kart görseli eksik"))
         else:
-            code, err = img_status.get(full_img, (200, ""))
+            code = img_status.get(full_img, 200)
             if code == 0 or code >= 400:
-                missing_images.append((title, provider, f"{full_img} (HTTP {code} {err})"))
+                missing_images.append((title, provider, f"görsel yüklenemedi (kod {code})"))
             else:
                 file_name = os.path.basename(urlparse(full_img).path)
                 file_toks, title_toks = tokens(file_name), tokens(title)
-                if file_toks and not file_toks.issubset(GENERIC_ICON_WORDS) and title_toks and not (title_toks & file_toks):
-                    img_mismatch = True
-                    mismatched_games.append((title, provider, f"Dosya '{file_name}' adıyla eşleşmiyor"))
-        if g_url and len(game_targets) < game_limit:
-            game_targets.append((title, provider, full_img, g_url, img_mismatch))
+                if (
+                    not is_banner
+                    and file_toks
+                    and not file_toks.issubset(GENERIC_ICON_WORDS)
+                    and title_toks
+                    and not (title_toks & file_toks)
+                ):
+                    mismatch = True
+                    review_cards.append((title, provider, f"Kartta '{title}' yazıyor, görsel dosyası '{file_name}' görünüyor."))
+        if g_url and not is_banner and len(game_targets) < game_limit:
+            game_targets.append((title, provider, full_img, g_url, mismatch))
 
     if game_targets and (time.monotonic() - started) < max_seconds - 4:
         with ThreadPoolExecutor(max_workers=4) as ex:
             futs = {ex.submit(probe_game_launch, item[3]): item for item in game_targets}
             for fut in as_completed(futs, timeout=7):
-                title, provider, full_img, g_url, img_mismatch = futs[fut]
+                title, provider, full_img, g_url, mismatch = futs[fut]
                 try:
                     ok, reason = fut.result(timeout=1)
                 except Exception:
-                    ok, reason = False, "Zaman aşımı"
+                    ok, reason = False, "açılışta zaman aşımı oldu"
                 if not ok:
-                    detail = f"{g_url} -> {reason}"
-                    broken_games.append((title, provider, detail))
+                    broken_games.append((title, provider, reason))
                     provider_stats[provider]["failed"] += 1
                     provider_stats[provider]["games"].append(title)
                     if full_img and len(screenshots) < 12:
                         screenshots.append({
-                            "title": title, "provider": provider, "image_url": full_img,
-                            "reason": ("Görsel-ad uyuşmazlığı | " if img_mismatch else "") + detail,
+                            "kind": "Açılış Sorunu",
+                            "title": title,
+                            "image_url": full_img,
+                            "reason": f"Kartta '{title}' görünüyor; açılışta {reason}.",
                         })
-                elif img_mismatch and full_img and len(screenshots) < 12:
+                elif mismatch and full_img and len(screenshots) < 12:
                     screenshots.append({
-                        "title": title, "provider": provider, "image_url": full_img,
-                        "reason": "Görsel-ad uyuşmazlığı",
+                        "kind": "Görsel-Ad Kontrolü",
+                        "title": title,
+                        "image_url": full_img,
+                        "reason": f"Kartta '{title}' yazıyor; görsel dosyası '{os.path.basename(urlparse(full_img).path)}' ile farklı.",
                     })
 
     failing_providers = [
-        (p, st["failed"], st["total"], ", ".join(st["games"][:4]))
+        (p, st["failed"], st["total"])
         for p, st in provider_stats.items() if st["failed"] > 0
     ]
 
@@ -547,65 +609,86 @@ def api_inspect():
 
     penalty = min(
         80,
-        len(real_broken_links) * 8 + len(missing_images) * 4 + len(mismatched_games) * 4
-        + len(broken_games) * 7 + (10 if sms_short in ("ERİŞİM HATASI", "ŞÜPHELİ") else 0),
+        len(real_broken_links) * 8 + len(missing_images) * 4 + len(review_cards) * 3
+        + len(broken_games) * 7 + (10 if sms_short in ("ERİŞİM SORUNU", "DİKKAT") else 0),
     )
     score = max(0, 100 - penalty)
 
-    report_lines = [
-        f"HEDEF: {page.url} (HTTP {page.status_code}) | Giriş testi: {len(game_targets)} oyun",
-        f"SMS: {sms_short} — {sms_detail}",
-        f"SERPER: {serper_status}",
-        "",
-        f"1. GERÇEK KIRIK ({len(real_broken_links)})",
-        *(f"   - {l}: {d}" for l, d in real_broken_links[:25]),
-        "",
-        f"2. SPA/JS BUTON — HATA DEĞİL ({len(spa_buttons)})",
-        *(f"   - {l}: {d}" for l, d in spa_buttons[:20]),
-        "",
-        f"3. EKSİK GÖRSEL ({len(missing_images)})",
-        *(f"   - {g} [{p}]: {d}" for g, p, d in missing_images[:25]),
-        "",
-        f"4. GÖRSEL-AD UYUŞMAZLIĞI ({len(mismatched_games)})",
-        *(f"   - {g} [{p}]: {d}" for g, p, d in mismatched_games[:25]),
-        "",
-        f"5. OYUN GİRİŞ HATALARI ({len(broken_games)})",
-        *(f"   - {g} [{p}]: {d}" for g, p, d in broken_games[:25]),
-        "",
-        f"6. SERPER NOTLARI ({len(serper_notes)})",
-        *(f"   - {n}" for n in serper_notes),
-    ]
+    findings = []
+    if real_broken_links:
+        findings.append({
+            "level": "crit", "tag": "Kritik", "title": f"{len(real_broken_links)} bağlantı açılmıyor",
+            "detail": ", ".join(x[0] for x in real_broken_links[:5]) + " sayfalarına erişilemiyor.",
+            "action": "Bu buton ve linklerin yönlendirme adreslerini yenileyin.",
+        })
+    if broken_games:
+        findings.append({
+            "level": "crit", "tag": "Oyun", "title": f"{len(broken_games)} oyunda giriş sorunu var",
+            "detail": ", ".join(f"{g} ({r})" for g, _, r in broken_games[:4]),
+            "action": "İlgili sağlayıcıyı kontrol edin ve yedek masaya yönlendirin.",
+        })
+    if review_cards:
+        findings.append({
+            "level": "", "tag": "İncele", "title": f"{len(review_cards)} kartta isim-görsel farkı olabilir",
+            "detail": "Örnek: " + review_cards[0][2],
+            "action": "Önizleme kartlarından görselin gerçekten doğru oyuna ait olduğunu gözle teyit edin.",
+        })
+    findings.append({
+        "level": "info" if "AÇIK" in sms_short else "", "tag": "SMS",
+        "title": f"SMS doğrulama durumu: {sms_short}",
+        "detail": sms_detail,
+        "action": "Canlı kampanya öncesi tek bir test numarasıyla kodun ulaştığını doğrulayın.",
+    })
+    findings.append({
+        "level": "info", "tag": "Menü",
+        "title": f"{len(spa_buttons)} menü/buton JavaScript ile çalışıyor (hata değil)",
+        "detail": "Bu butonlar sayfa yenilemeden pencere veya sekme açtığı için kırık listesine alınmadı.",
+        "action": "Ekstra işlem gerekmiyor; yalnızca mobilde dokunma tepkisini kontrol edin.",
+    })
 
-    tsv_rows = ["Öncelik\tKategori\tAd\tSağlayıcı\tDetay"]
-    tsv_rows.append(f"P2\tSMS\tSMS/OTP\t-\t{sms_short} - {sms_detail}")
-    for l, d in real_broken_links[:30]:
-        tsv_rows.append(f"P1\tGerçek Kırık\t{l}\t-\t{d}")
-    for g, p, d in missing_images[:30]:
-        tsv_rows.append(f"P2\tEksik Görsel\t{g}\t{p}\t{d}")
-    for g, p, d in mismatched_games[:30]:
-        tsv_rows.append(f"P3\tGörsel Uyuşmazlığı\t{g}\t{p}\t{d}")
-    for g, p, d in broken_games[:30]:
-        tsv_rows.append(f"P1\tOyun Giriş Hatası\t{g}\t{p}\t{d}")
-    for n in serper_notes:
-        tsv_rows.append(f"P3\tSerper\tDurum\t-\t{n.replace(chr(9), ' ')}")
+    headline = (
+        f"Genel görünüm iyi ({score}/100): kırık link yok, {len(spa_buttons)} JS menü normal çalışıyor; "
+        f"{len(review_cards)} kartta görsel-başlık kontrolü önerilir."
+        if not real_broken_links and not broken_games
+        else f"Dikkat ({score}/100): {len(real_broken_links)} kırık link ve {len(broken_games)} açılmayan oyun tespit edildi."
+    )
+
+    manager_note = "\n".join([
+        f"Durum Raporu — {urlparse(page.url).netloc}",
+        headline,
+        f"SMS Ucu: {sms_short}",
+        f"Dış Durum Kontrolü: {serper_status}",
+        f"İncelenecek Kartlar: {len(review_cards)} | Eksik Görsel: {len(missing_images)}",
+    ])
+
+    tsv_rows = ["Önem\tAlan\tBaşlık\tKısa Açıklama\tÖnerilen Adım"]
+    tsv_rows.append(f"Orta\tSMS\tSMS Doğrulama\t{sms_short} - {sms_detail}\tTest numarasıyla iletimi doğrula")
+    for lbl, det in real_broken_links[:25]:
+        tsv_rows.append(f"Yüksek\tBağlantı\t{lbl}\t{det}\tYönlendirmeyi düzelt")
+    for g, p, det in missing_images[:25]:
+        tsv_rows.append(f"Orta\tGörsel\t{g}\t{det} ({p})\tYeni görsel yükle")
+    for g, p, det in review_cards[:25]:
+        tsv_rows.append(f"Düşük\tVitrin\t{g}\t{det}\tGörseli gözle kontrol et")
+    for g, p, det in broken_games[:25]:
+        tsv_rows.append(f"Yüksek\tOyun\t{g}\t{det} ({p})\tSağlayıcıyı kontrol et")
 
     counts = {
         "real_broken_links": len(real_broken_links),
         "spa_buttons": len(spa_buttons),
         "missing_images": len(missing_images),
-        "mismatched_games": len(mismatched_games),
+        "mismatched_games": len(review_cards),
         "broken_games": len(broken_games),
-        "failing_providers": len(failing_providers),
     }
 
     payload = {
         "url": page.url, "score": score, "counts": counts,
         "sms_short": sms_short, "sms_detail": sms_detail,
-        "serper_status": serper_status, "serper_notes": serper_notes,
-        "screenshots": screenshots, "report": "\n".join(report_lines), "tsv": "\n".join(tsv_rows),
+        "serper_status": serper_status, "headline": headline,
+        "findings": findings, "screenshots": screenshots,
+        "manager_note": manager_note, "tsv": "\n".join(tsv_rows),
         "elapsed_sec": round(time.monotonic() - started, 2),
     }
-    ai_mode, ai_summary = run_ai_summary(payload)
+    ai_mode, ai_summary = build_human_summary(payload, findings, serper_notes)
     payload["ai_mode"] = ai_mode
     payload["ai_summary"] = ai_summary
     return jsonify(payload)
