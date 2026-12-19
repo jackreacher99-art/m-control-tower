@@ -6,6 +6,7 @@ import io
 import os
 import re
 import tempfile
+import threading
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -81,6 +82,51 @@ TYPO_MAP = {
 }
 
 LAST_AUDIT_SNAPSHOT = {}
+
+
+class SerperPool:
+    def __init__(self, env_vars=("SERPER_API_KEYS", "SERPER_API_KEY")):
+        raw = ""
+        for name in env_vars:
+            val = (os.getenv(name) or "").strip()
+            if val:
+                raw = val
+                break
+        self.keys = [k.strip() for k in raw.split(",") if k.strip()]
+        self.idx = 0
+        self.lock = threading.Lock()
+
+    @property
+    def enabled(self):
+        return len(self.keys) > 0
+
+    def search(self, query, num=5, timeout=10):
+        if not self.keys:
+            raise RuntimeError("Serper API key tanımlı değil.")
+        total = len(self.keys)
+        last_err = None
+        for _ in range(total):
+            with self.lock:
+                key = self.keys[self.idx % total]
+                self.idx = (self.idx + 1) % total
+            try:
+                r = requests.post(
+                    "https://google.serper.dev/search",
+                    headers={"X-API-KEY": key, "Content-Type": "application/json"},
+                    json={"q": query, "num": num},
+                    timeout=timeout,
+                )
+                if r.status_code in (401, 402, 403, 429):
+                    last_err = RuntimeError(f"Serper HTTP {r.status_code}")
+                    continue
+                r.raise_for_status()
+                return r.json()
+            except Exception as exc:
+                last_err = exc
+        raise last_err or RuntimeError("Tüm Serper anahtarları başarısız.")
+
+
+SERPER_POOL = SerperPool()
 
 HTML_PAGE = r"""<!doctype html>
 <html lang="tr">
@@ -225,11 +271,12 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <div>
           <h1>M Control Tower — Denetim &amp; Prompt Motoru</h1>
-          <p class="sub">Oyun açılış (×12), ad/görsel uyuşmazlığı (×8), bulanık/kırık görsel (×7), yazım hatası (×4) ve görselli hata kanıtı.</p>
+          <p class="sub">Oyun açılış (×12), ad/görsel uyuşmazlığı (×8), bulanık/kırık görsel (×7), yazım hatası (×4) ve yazı-korumalı premium prompt.</p>
         </div>
       </div>
       <div class="badges">
         <div class="badge" id="diffBadge">Değişenler: İlk Tarama</div>
+        <div class="badge" id="serperBadge">Serper: Hazır</div>
         <div class="badge" id="aiBadge">Özet: Sade Türkçe</div>
       </div>
     </div>
@@ -247,7 +294,7 @@ HTML_PAGE = r"""<!doctype html>
     </div>
 
     <div class="status" id="status"></div>
-    <div class="headline" id="headlineBox">Hatalı oyun isimleri, bulanık/kırpık kart görselleri ve açılış hataları görsel kanıtlarıyla birlikte listelenir.</div>
+    <div class="headline" id="headlineBox">Afiş ve vitrin promptları mevcut yazılara, logolara ve site kimliğine dokunmadan yalnızca görsel kaliteyi yükseltir.</div>
 
     <div class="box">
       <div class="box-h">Görsel Yapıştır / Yükle — Dinamik Oto-Prompt Motoru (EN)</div>
@@ -262,11 +309,11 @@ HTML_PAGE = r"""<!doctype html>
           <div class="studio-row">
             <input id="studioTitle" placeholder="Konu / Başlık (örn: game1x veya Turnuva)">
             <select id="promptMode">
+              <option value="banner_16_9">Kampanya Afişi (Yazı Korumalı 16:9)</option>
+              <option value="mobile_9_16">Mobil Dikey Afiş (Yazı Korumalı 9:16)</option>
+              <option value="vitrin_fix">Vitrin Revize (Kimlik Korumalı)</option>
+              <option value="reimagine_img2img">Görsel Revize (Img2Img Premium)</option>
               <option value="icon_3d">3D İkon Yükseltme (Revize)</option>
-              <option value="reimagine_img2img">Görsel Revize (Kimlik Korumalı)</option>
-              <option value="banner_16_9">Kampanya Afişi (16:9)</option>
-              <option value="mobile_9_16">Mobil Dikey Afiş (9:16)</option>
-              <option value="vitrin_fix">Ad/Versiyon Temiz Vitrin</option>
               <option value="key_visual">Key Visual / Turnuva</option>
             </select>
             <select id="promptQuality">
@@ -411,9 +458,9 @@ HTML_PAGE = r"""<!doctype html>
         const raw = await res.text();
         let d;
         try { d = JSON.parse(raw); } catch (_) { d = {}; }
-        box.value = d.prompt || `3D metallic gold ${title}, ${studioToneHint} palette, aspect ${studioAspectHint}, no clutter.`;
+        box.value = d.prompt || `Preserve all existing poster text and brand identity for '${title}', enhance only visual depth and lighting.`;
       } catch (_) {
-        box.value = `3D metallic gold ${title}, ${studioToneHint} palette, aspect ${studioAspectHint}, no clutter.`;
+        box.value = `Preserve all existing poster text and brand identity for '${title}', enhance only visual depth and lighting.`;
       }
     }
 
@@ -474,6 +521,7 @@ HTML_PAGE = r"""<!doctype html>
         }
 
         document.getElementById("diffBadge").textContent = "Değişenler: " + (d.diff_summary || "İlk Tarama");
+        document.getElementById("serperBadge").textContent = "Serper: " + (d.serper_status || "Hazır");
         document.getElementById("aiBadge").textContent = "Özet: " + (d.ai_mode || "Sade Türkçe");
         document.getElementById("headlineBox").textContent = d.headline || "";
         document.getElementById("cScore").textContent = (d.score ?? "-") + "/100";
@@ -771,27 +819,32 @@ def scan_typos(soup):
     return issues
 
 
-def build_prompt_en(title, mode="icon_3d", quality="ultra", aspect_hint="16:9", tone_hint="obsidian-gold"):
+def build_prompt_en(title, mode="banner_16_9", quality="ultra", aspect_hint="16:9", tone_hint="obsidian-gold"):
     subject = re.sub(r"\s+", " ", (title or "campaign asset")).strip()
     q_map = {
-        "ultra": "photorealistic brushed 24k gold and dark bronze glass craftsmanship, razor-sharp rim lighting, subtle volumetric rays",
-        "editorial": "clean luxury editorial finish, refined satin gold accents, balanced negative space, restrained glow",
-        "kinetic": "dynamic motion-inspired gold highlights, crisp energy streaks, high-contrast studio depth",
+        "ultra": "ultra-sharp photographic clarity, rich brushed 24k gold and dark bronze accents, controlled studio rim lighting, clean depth of field",
+        "editorial": "refined luxury editorial lighting, balanced contrast, clean material texture, subtle ambient glow",
+        "kinetic": "high-impact motion-grade visual polish, crisp specular highlights, clean dark-room separation",
     }
     q_text = q_map.get(quality, q_map["ultra"])
-    neg = "NO text overlays, NO watermarks, NO carousel UI, NO clutter, NO low-res blur"
+    text_lock = (
+        "STRICT TEXT & IDENTITY LOCK: keep ALL existing poster text, headlines, badges, numbers, and logos 100% untouched, "
+        "legible, uncropped, and in their original positions; DO NOT rewrite, translate, add, or remove any text; "
+        f"preserve site identity and {tone_hint} color harmony without altering brand DNA"
+    )
+    neg = "NO altered text, NO extra words, NO gibberish letters, NO logo redesign, NO cropped edges, NO blur, NO watermark"
 
     if mode == "icon_3d":
-        return f"Subject: 3D UI icon upgrade for '{subject}', preserving original silhouette. Style: {q_text}, {tone_hint} palette. Framing: centered {aspect_hint}, clean dark backdrop. Constraints: {neg}."
+        return f"Subject: 3D UI icon polish for '{subject}' keeping existing silhouette and any existing emblem intact. Visuals: {q_text}, {tone_hint} palette. Framing: centered {aspect_hint}. {text_lock}. Negative: {neg}."
     if mode == "reimagine_img2img":
-        return f"Subject: faithful img2img redesign of '{subject}' keeping brand identity intact. Style: {q_text}, {tone_hint} color harmony. Framing: {aspect_hint}, cohesive composition. Constraints: {neg}."
+        return f"Subject: faithful img2img visual enhancement for '{subject}'. Visuals: {q_text}, {tone_hint} palette. Framing: {aspect_hint}. {text_lock}. Negative: {neg}."
     if mode == "mobile_9_16":
-        return f"Subject: vertical mobile promotional key visual for '{subject}'. Style: {q_text}, {tone_hint} lighting. Framing: 9:16 portrait, generous top/bottom safe margins for headline & CTA. Constraints: {neg}."
+        return f"Subject: vertical mobile poster visual upgrade for '{subject}' focusing strictly on artwork, lighting, and background polish. Framing: 9:16 portrait. Visuals: {q_text}. {text_lock}. Negative: {neg}."
     if mode == "vitrin_fix":
-        return f"Subject: clean game showcase card for '{subject}' with exact title/version accuracy. Style: {q_text}, {tone_hint} frame. Framing: {aspect_hint}, crisp focal subject. Constraints: {neg}."
+        return f"Subject: clean showcase card visual restoration for '{subject}' with crisp artwork and accurate version framing. Framing: {aspect_hint}. Visuals: {q_text}. {text_lock}. Negative: {neg}."
     if mode == "key_visual":
-        return f"Subject: flagship tournament key visual for '{subject}'. Style: {q_text}, {tone_hint} depth, architectural light beams. Framing: {aspect_hint}, dramatic focal point. Constraints: {neg}."
-    return f"Subject: wide promotional banner for '{subject}'. Style: {q_text}, {tone_hint} atmosphere. Framing: 16:9 widescreen, clean left copy space, hero visual on right. Constraints: {neg}."
+        return f"Subject: flagship key visual lighting and material upgrade for '{subject}'. Framing: {aspect_hint}. Visuals: {q_text}. {text_lock}. Negative: {neg}."
+    return f"Subject: wide promotional poster visual upgrade for '{subject}' focusing strictly on background depth, subject sharpness, and premium lighting. Framing: 16:9 widescreen. Visuals: {q_text}. {text_lock}. Negative: {neg}."
 
 
 def extract_site_icons(soup, base_url):
@@ -1022,7 +1075,7 @@ def api_auto_prompt():
     return jsonify({
         "prompt": build_prompt_en(
             title=body.get("title") or "Campaign Asset",
-            mode=body.get("mode") or "icon_3d",
+            mode=body.get("mode") or "banner_16_9",
             quality=body.get("quality") or "ultra",
             aspect_hint=body.get("aspect_hint") or "16:9",
             tone_hint=body.get("tone_hint") or "obsidian-gold",
@@ -1201,6 +1254,14 @@ def api_inspect():
     diff_summary = compute_diff(host, [(r[0], r[3]) for r in card_records], [g for g, _, _ in broken_games])
     sms_short, sms_detail = check_sms(soup, page.text or "", page.url, sms_ep)
 
+    serper_status = f"Havuz ({len(SERPER_POOL.keys())} key)" if SERPER_POOL.enabled else "Pasif"
+    if SERPER_POOL.enabled and not broken_games and (time.monotonic() - started) < max_seconds - 3:
+        try:
+            SERPER_POOL.search(f"{host} status OR maintenance", num=2, timeout=4)
+            serper_status = f"Aktif ({len(SERPER_POOL.keys())} key)"
+        except Exception:
+            serper_status = "Hata/Kota"
+
     weighted_penalty = (
         len(broken_games) * 12
         + mismatch_penalty_total
@@ -1273,7 +1334,7 @@ def api_inspect():
 
     payload = {
         "url": page.url, "score": score, "counts": counts, "icons": icons,
-        "visual_evidence": visual_evidence,
+        "visual_evidence": visual_evidence, "serper_status": serper_status,
         "diff_summary": diff_summary, "findings": findings, "creative_ideas": creative_ideas,
         "headline": f"{host} — Puan: {score}/100 | Oyun (×12): {len(broken_games)} | Eşleşme (×8): {len(review_cards)} | Bulanık (×7): {len(blurry_images)} | Yazım (×4): {len(typo_issues)}",
         "manager_note": f"{host} | Puan {score}/100 | Oyun {len(broken_games)} | Eşleşme {len(review_cards)} | Bulanık {len(blurry_images)} | Yazım {len(typo_issues)} | SMS {sms_short}",
