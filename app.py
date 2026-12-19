@@ -1,6 +1,8 @@
 import base64
+import glob
 import os
 import re
+import tempfile
 import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -9,6 +11,11 @@ from urllib.parse import quote, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, render_template_string, request
+
+try:
+    from magic_hour import Client as MagicHourClient
+except Exception:
+    MagicHourClient = None
 
 app = Flask(__name__)
 
@@ -517,7 +524,6 @@ def run_serper(domain, failing_providers):
 
 
 def build_human_summary(payload, findings, serper_notes):
-    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     base_lines = [
         f"• Site: {payload['url']} — Genel puan: {payload['score']}/100",
         f"• Çalışmayan link: {payload['counts']['real_broken_links']} | JS menü (normal): {payload['counts']['spa_buttons']}",
@@ -526,29 +532,131 @@ def build_human_summary(payload, findings, serper_notes):
     ]
     if serper_notes:
         base_lines.append("• Dış not: " + serper_notes[0])
-    if not api_key:
-        return "Sade Türkçe", "\n".join(base_lines)
 
-    model = os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o").strip()
     prompt_txt = "\n".join(f"- {f['title']}: {f['detail']}" for f in findings[:8])
-    try:
-        r = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={
-                "model": model,
-                "messages": [{
-                    "role": "user",
-                    "content": "Teknik terim kullanmadan, Türkçe 3 kısa maddeyle site durumunu ve yapılacakları özetle:\n" + prompt_txt,
-                }],
-                "temperature": 0.2,
-            },
-            timeout=10,
+    sys_msg = "Teknik terim kullanmadan, Türkçe 3 kısa maddeyle site durumunu ve yapılacakları özetle:\n" + prompt_txt
+
+    # 1. OpenRouter (varsa)
+    or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if or_key:
+        model = os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o").strip()
+        try:
+            r = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers={"Authorization": f"Bearer {or_key}", "Content-Type": "application/json"},
+                json={"model": model, "messages": [{"role": "user", "content": sys_msg}], "temperature": 0.2},
+                timeout=10,
+            )
+            r.raise_for_status()
+            return f"AI ({model})", r.json()["choices"][0]["message"]["content"].strip()
+        except Exception:
+            pass
+
+    # 2. Pollinations OpenAI-compatible text endpoint (varsa)
+    poll_key = (os.environ.get("POLLINATIONS_API_KEY") or os.environ.get("POLLINATIONS_KEY") or "").strip()
+    poll_text_model = (os.environ.get("POLLINATIONS_TEXT_MODEL") or "openai/gpt-5.4-nano").strip()
+    if poll_key:
+        try:
+            r = requests.post(
+                "https://gen.pollinations.ai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {poll_key}", "Content-Type": "application/json"},
+                json={"model": poll_text_model, "messages": [{"role": "user", "content": sys_msg}], "temperature": 0.2},
+                timeout=12,
+            )
+            r.raise_for_status()
+            return f"Pollinations ({poll_text_model})", r.json()["choices"][0]["message"]["content"].strip()
+        except Exception:
+            pass
+
+    return "Sade Türkçe", "\n".join(base_lines)
+
+
+def _generate_with_magic_hour_sdk(title, prompt):
+    mh_token = os.getenv("MAGIC_HOUR_API_KEY", "").strip()
+    if not mh_token or MagicHourClient is None:
+        return ""
+    model = (os.getenv("MAGICHOUR_IMAGE_MODEL") or "z-image-turbo").strip()
+    resolution = (os.getenv("MAGICHOUR_RESOLUTION") or "640px").strip()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        client = MagicHourClient(token=mh_token)
+        res = client.v1.ai_image_generator.generate(
+            image_count=1,
+            style={"prompt": prompt, "tool": "general"},
+            aspect_ratio="16:9",
+            model=model,
+            name=(title or "M Control Tower Banner")[:80],
+            resolution=resolution,
+            wait_for_completion=True,
+            download_outputs=True,
+            download_directory=tmpdir,
         )
-        r.raise_for_status()
-        return f"AI ({model})", r.json()["choices"][0]["message"]["content"].strip()
+        files = []
+        for ext in ("*.png", "*.jpg", "*.jpeg", "*.webp"):
+            files.extend(glob.glob(os.path.join(tmpdir, ext)))
+        if files:
+            chosen = files[0]
+            ext = os.path.splitext(chosen)[1].lower().lstrip(".") or "png"
+            mime = "image/jpeg" if ext == "jpg" else f"image/{ext}"
+            with open(chosen, "rb") as fh:
+                b64 = base64.b64encode(fh.read()).decode("ascii")
+            return f"data:{mime};base64,{b64}"
+        for attr in ("image_url", "output_url", "url"):
+            val = getattr(res, attr, None)
+            if isinstance(val, str) and val.startswith(("http://", "https://")):
+                return val
+        outputs = getattr(res, "outputs", None) or getattr(res, "downloads", None)
+        if isinstance(outputs, list) and outputs:
+            first = outputs[0]
+            if isinstance(first, str) and first.startswith(("http://", "https://")):
+                return first
+            if isinstance(first, dict):
+                for key in ("url", "image_url", "output_url"):
+                    if isinstance(first.get(key), str) and first[key].startswith(("http://", "https://")):
+                        return first[key]
+    return ""
+
+
+def _generate_with_pollinations(prompt):
+    poll_key = (os.environ.get("POLLINATIONS_API_KEY") or os.environ.get("POLLINATIONS_KEY") or "").strip()
+    poll_model = (os.environ.get("POLLINATIONS_IMAGE_MODEL") or "flux").strip()
+    encoded = quote(prompt, safe="")
+    params = {"model": poll_model, "width": 1024, "height": 576, "nologo": "true"}
+
+    # 1. Key ile gen.pollinations.ai/image/{prompt}
+    if poll_key:
+        try:
+            r = requests.get(
+                f"https://gen.pollinations.ai/image/{encoded}",
+                params=params,
+                headers={"Authorization": f"Bearer {poll_key}", **HEADERS},
+                timeout=35,
+            )
+            if r.ok:
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                if "image/" in ctype and len(r.content) > 512:
+                    b64 = base64.b64encode(r.content).decode("ascii")
+                    return f"data:{ctype};base64,{b64}", f"Pollinations gen ({poll_model})"
+        except Exception:
+            pass
+
+    # 2. Anahtarsız klasik fallback (image.pollinations.ai)
+    try:
+        classic_params = {"width": 768, "height": 768, "nologo": "true"}
+        r = requests.get(
+            f"https://image.pollinations.ai/prompt/{encoded}",
+            params=classic_params,
+            headers=HEADERS,
+            timeout=35,
+        )
+        if r.ok:
+            ctype = (r.headers.get("Content-Type") or "").lower()
+            if "image/" in ctype and len(r.content) > 512:
+                b64 = base64.b64encode(r.content).decode("ascii")
+                return f"data:{ctype};base64,{b64}", "Pollinations Classic"
     except Exception:
-        return "Sade Türkçe", "\n".join(base_lines)
+        pass
+
+    return "", ""
 
 
 @app.route("/")
@@ -565,7 +673,21 @@ def api_creative_variant():
     if not prompt:
         return jsonify({"error": "Prompt eksik."}), 400
 
-    # 1. OpenRouter (varsa)
+    # 1. Pollinations gen.pollinations.ai (anahtarlı) + Classic fallback
+    poll_img, poll_src = _generate_with_pollinations(prompt)
+    if poll_img:
+        return jsonify({"image_data_or_url": poll_img, "source": poll_src})
+
+    # 2. Magic Hour Resmi SDK (varsa)
+    try:
+        mh_img = _generate_with_magic_hour_sdk(title, prompt)
+        if mh_img:
+            mh_model = (os.getenv("MAGICHOUR_IMAGE_MODEL") or "z-image-turbo").strip()
+            return jsonify({"image_data_or_url": mh_img, "source": f"Magic Hour SDK ({mh_model})"})
+    except Exception:
+        pass
+
+    # 3. OpenRouter (varsa)
     or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     img_model = os.environ.get("OPENROUTER_IMAGE_MODEL", "").strip()
     if or_key and img_model:
@@ -589,7 +711,7 @@ def api_creative_variant():
         except Exception:
             pass
 
-    # 2. Cloudflare Workers AI (varsa)
+    # 4. Cloudflare Workers AI (varsa)
     cf_token = (os.environ.get("CF_API_KEY") or os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
     cf_acc = os.environ.get("CF_ACCOUNT_ID", "").strip()
     cf_model = (os.environ.get("CF_IMAGE_MODEL") or "@cf/black-forest-labs/flux-1-schnell").strip()
@@ -614,12 +736,12 @@ def api_creative_variant():
         except Exception:
             pass
 
-    # 3. Harici snapshot ucu (varsa)
+    # 5. Harici snapshot ucu (varsa)
     shot_api = os.environ.get("SCREENSHOT_API_URL", "").strip()
     if shot_api and image_url:
         return jsonify({"image_data_or_url": shot_api.replace("{url}", quote(image_url, safe="")), "source": "Snapshot"})
 
-    # 4. Serper Images fallback (benzer/ilham görseli)
+    # 6. Serper Images fallback (benzer/ilham görseli)
     serper_key = os.environ.get("SERPER_API_KEY", "").strip()
     if serper_key:
         try:
