@@ -172,7 +172,19 @@ HTML_PAGE = r"""<!doctype html>
     .finding-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 700; font-size: 13.5px; }
     .finding-desc { font-size: 13px; margin-top: 4px; line-height: 1.45; }
     .finding-act { font-size: 12px; color: var(--gold-soft); margin-top: 4px; }
-    .icon-grid, .ad-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
+    .ev-grid, .icon-grid, .ad-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+    .ev-card {
+      background: #140c10; border: 1px solid rgba(239, 68, 68, 0.45);
+      border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
+    }
+    .ev-thumb {
+      width: 100%; height: 155px; background: #06070a; display: grid; place-items: center;
+      overflow: hidden; border-bottom: 1px solid rgba(239, 68, 68, 0.25);
+    }
+    .ev-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .ev-body { padding: 11px 12px; display: flex; flex-direction: column; gap: 6px; }
+    .ev-title { font-weight: 700; font-size: 13.5px; color: #fecaca; }
+    .ev-detail { font-size: 12px; color: var(--muted); line-height: 1.4; }
     .icon-card, .ad-card {
       background: #101520; border: 1px solid rgba(212, 175, 55, 0.35);
       border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
@@ -213,7 +225,7 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <div>
           <h1>M Control Tower — Denetim &amp; Prompt Motoru</h1>
-          <p class="sub">Oyun açılış (×12), ad/görsel uyuşmazlığı (×8), bulanık/kırık görsel (×7), yazım hatası (×4) ve İngilizce oto-prompt motoru.</p>
+          <p class="sub">Oyun açılış (×12), ad/görsel uyuşmazlığı (×8), bulanık/kırık görsel (×7), yazım hatası (×4) ve görselli hata kanıtı.</p>
         </div>
       </div>
       <div class="badges">
@@ -235,7 +247,7 @@ HTML_PAGE = r"""<!doctype html>
     </div>
 
     <div class="status" id="status"></div>
-    <div class="headline" id="headlineBox">Hatalı oyun isimleri, bulanık/kırpık kart görselleri, açılış hataları ve yazım sapmaları otomatik taranır.</div>
+    <div class="headline" id="headlineBox">Hatalı oyun isimleri, bulanık/kırpık kart görselleri ve açılış hataları görsel kanıtlarıyla birlikte listelenir.</div>
 
     <div class="box">
       <div class="box-h">Görsel Yapıştır / Yükle — Dinamik Oto-Prompt Motoru (EN)</div>
@@ -286,13 +298,18 @@ HTML_PAGE = r"""<!doctype html>
     </div>
 
     <div class="box">
-      <div class="box-h">İkonlar &amp; Dış Modele Hazır Promptlar</div>
-      <div class="icon-grid" id="iconGrid"><span style="color:var(--muted);font-size:13px">Tarama sonrası ikonlar burada listelenir.</span></div>
+      <div class="box-h">Bulgular &amp; Öncelikler</div>
+      <div class="finding-list" id="findingsList"><div style="color:var(--muted);font-size:13px">Henüz tarama yapılmadı.</div></div>
     </div>
 
     <div class="box">
-      <div class="box-h">Bulgular &amp; Öncelikler</div>
-      <div class="finding-list" id="findingsList"><div style="color:var(--muted);font-size:13px">Henüz tarama yapılmadı.</div></div>
+      <div class="box-h">Hatalı / Uyuşmayan Oyun &amp; Görsel Önizlemeleri</div>
+      <div class="ev-grid" id="evidenceGrid"><span style="color:var(--muted);font-size:13px">Tarama sonrası hatalı kart önizlemeleri burada görünür.</span></div>
+    </div>
+
+    <div class="box">
+      <div class="box-h">İkonlar &amp; Dış Modele Hazır Promptlar</div>
+      <div class="icon-grid" id="iconGrid"><span style="color:var(--muted);font-size:13px">Tarama sonrası ikonlar burada listelenir.</span></div>
     </div>
 
     <div class="box">
@@ -467,6 +484,49 @@ HTML_PAGE = r"""<!doctype html>
         document.getElementById("cBroken").textContent = (d.counts && d.counts.real_broken_links) ?? 0;
         document.getElementById("cIcons").textContent = (d.icons || []).length;
 
+        document.getElementById("findingsList").innerHTML = (d.findings || []).map(f => `
+          <div class="finding ${escapeHtml(f.level)}">
+            <div class="finding-top"><span>${escapeHtml(f.title)}</span><span>${escapeHtml(f.tag)}</span></div>
+            <div class="finding-desc">${escapeHtml(f.detail)}</div>
+            <div class="finding-act">Yapılacak: ${escapeHtml(f.action)}</div>
+          </div>
+        `).join("");
+
+        const evList = d.visual_evidence || [];
+        const evGrid = document.getElementById("evidenceGrid");
+        evGrid.innerHTML = "";
+        if (!evList.length) {
+          evGrid.innerHTML = "<span style='color:var(--muted);font-size:13px'>Hatalı görsel önizlemesi bulunamadı.</span>";
+        } else {
+          evList.forEach(ev => {
+            const card = document.createElement("div");
+            card.className = "ev-card";
+            card.innerHTML = `
+              <div class="ev-thumb">${ev.image_url ? `<img src="${escapeHtml(ev.image_url)}" alt="${escapeHtml(ev.title)}">` : `<span class="pill pill-bad">Görsel Yok</span>`}</div>
+              <div class="ev-body">
+                <span class="pill pill-bad">${escapeHtml(ev.category)}</span>
+                <div class="ev-title">${escapeHtml(ev.title)}</div>
+                <div class="ev-detail">${escapeHtml(ev.detail)}</div>
+                ${ev.image_url ? `<button type="button" class="btn-ghost btn-mini js-to-studio">Stüdyoya Al</button>` : ""}
+              </div>
+            `;
+            const btnSt = card.querySelector(".js-to-studio");
+            if (btnSt) {
+              btnSt.addEventListener("click", () => {
+                document.getElementById("studioTitle").value = ev.title;
+                document.getElementById("promptMode").value = "vitrin_fix";
+                studioImageData = ev.image_url;
+                const img = document.getElementById("studioPreview");
+                img.src = ev.image_url;
+                img.style.display = "block";
+                autoGeneratePrompt();
+                setStatus(`"${ev.title}" önizlemesi Stüdyoya alındı.`);
+              });
+            }
+            evGrid.appendChild(card);
+          });
+        }
+
         const icons = d.icons || [];
         const iconGrid = document.getElementById("iconGrid");
         iconGrid.innerHTML = "";
@@ -508,14 +568,6 @@ HTML_PAGE = r"""<!doctype html>
             iconGrid.appendChild(card);
           });
         }
-
-        document.getElementById("findingsList").innerHTML = (d.findings || []).map(f => `
-          <div class="finding ${escapeHtml(f.level)}">
-            <div class="finding-top"><span>${escapeHtml(f.title)}</span><span>${escapeHtml(f.tag)}</span></div>
-            <div class="finding-desc">${escapeHtml(f.detail)}</div>
-            <div class="finding-act">Yapılacak: ${escapeHtml(f.action)}</div>
-          </div>
-        `).join("");
 
         const ads = d.creative_ideas || [];
         const adGrid = document.getElementById("adGrid");
@@ -626,27 +678,20 @@ def check_title_image_mismatch(title, img_url, img_alt=""):
     title_nums = extract_numbers(title)
     img_nums = extract_numbers(f"{file_name} {img_alt}")
 
-    # Kesme işareti / apostrof / harf kayması (ör. FAFNIRAS KEY vs FAFNIR'S KEY)
     if ("'" in (img_alt or "") or "’" in (img_alt or "")) and ("'" not in title and "’" not in title):
         alt_comp = compact_alnum(img_alt)
         t_comp = compact_alnum(title)
         if alt_comp and t_comp and difflib.SequenceMatcher(None, alt_comp, t_comp).ratio() >= 0.8:
-            return True, "İsim Yazımı / Kesme İşareti Farkı (×8)", (
-                f"'{title}' ile görsel başlığı '{img_alt}' yazım farkı taşıyor."
-            ), 8
+            return True, "İsim Yazımı / Kesme İşareti Farkı (×8)", f"'{title}' ile '{img_alt}' yazım farkı taşıyor.", 8
 
     t_comp, f_comp = compact_alnum(title), compact_alnum(file_name)
     if len(t_comp) >= 3 and len(f_comp) >= 3:
         if t_comp != f_comp and (t_comp.startswith(f_comp) or f_comp.startswith(t_comp) or t_comp in f_comp or f_comp in t_comp):
             diff_part = f_comp.replace(t_comp, "", 1) if t_comp in f_comp else t_comp.replace(f_comp, "", 1)
-            return True, "Sonek / Versiyon Uyuşmazlığı (×8)", (
-                f"Başlık '{title}' ile görsel '{file_name}' kökleri uyuşmuyor (ek farkı: '{diff_part or '?'}')."
-            ), 8
+            return True, "Sonek / Versiyon Uyuşmazlığı (×8)", f"'{title}' ile '{file_name}' kök farkı: '{diff_part or '?'}'.", 8
 
     if title_nums and img_nums and title_nums != img_nums:
-        return True, "Versiyon / Sayı Uyuşmazlığı (×8)", (
-            f"'{title}' ({','.join(title_nums)}) != '{file_name}' ({','.join(img_nums)})"
-        ), 8
+        return True, "Versiyon / Sayı Uyuşmazlığı (×8)", f"'{title}' ({','.join(title_nums)}) != '{file_name}' ({','.join(img_nums)})", 8
 
     if len(t_comp) >= 4 and len(f_comp) >= 3:
         ratio = difflib.SequenceMatcher(None, t_comp, f_comp).ratio()
@@ -1055,6 +1100,8 @@ def api_inspect():
             pass
 
     review_cards, blurry_images, broken_games, creative_ideas = [], [], [], []
+    visual_evidence = []
+    seen_evidence = set()
     provider_stats = defaultdict(lambda: {"total": 0, "failed": 0})
     seen_games, card_records, game_targets = set(), [], []
     mismatch_penalty_total = 0
@@ -1086,12 +1133,20 @@ def api_inspect():
             issue_flag, mismatch = "Hatalı Oyun Adı (×8)", True
             mismatch_penalty_total += 8
             review_cards.append((title, "Başlık bozuk/boş"))
+            key = f"mis|{title}"
+            if key not in seen_evidence and len(visual_evidence) < 12:
+                seen_evidence.add(key)
+                visual_evidence.append({"title": title, "category": "Ad/Görsel (×8)", "detail": "Başlık bozuk/boş", "image_url": full_img})
         if kind == "game" and full_img:
             is_mis, mis_flag, mis_detail, mis_weight = check_title_image_mismatch(title, full_img, img_alt)
             if is_mis:
                 issue_flag, mismatch = mis_flag, True
                 mismatch_penalty_total += mis_weight
                 review_cards.append((title, mis_detail))
+                key = f"mis|{title}"
+                if key not in seen_evidence and len(visual_evidence) < 12:
+                    seen_evidence.add(key)
+                    visual_evidence.append({"title": title, "category": mis_flag, "detail": mis_detail, "image_url": full_img})
             if len(img_probes) < 24:
                 img_probes.append((title, full_img))
         if (kind == "banner" or mismatch) and len(creative_ideas) < 8:
@@ -1101,18 +1156,22 @@ def api_inspect():
                 "issue_flag": issue_flag, "prompt": build_prompt_en(title, mode, "ultra", "16:9"),
             })
         if g_url and kind == "game" and len(game_targets) < game_limit:
-            game_targets.append((title, provider, g_url))
+            game_targets.append((title, provider, g_url, full_img))
 
     if img_probes and (time.monotonic() - started) < max_seconds - 7:
         try:
             with ThreadPoolExecutor(max_workers=6) as ex:
-                futs = {ex.submit(probe_image_quality, u): t for t, u in img_probes}
+                futs = {ex.submit(probe_image_quality, u): (t, u) for t, u in img_probes}
                 for fut in as_completed(futs, timeout=5):
-                    t = futs[fut]
+                    t, u = futs[fut]
                     try:
                         bad_img, reason = fut.result(timeout=1)
                         if bad_img:
                             blurry_images.append((t, reason))
+                            key = f"img|{t}"
+                            if key not in seen_evidence and len(visual_evidence) < 12:
+                                seen_evidence.add(key)
+                                visual_evidence.append({"title": t, "category": "Görsel Kalite (×7)", "detail": reason, "image_url": u})
                     except Exception:
                         pass
         except Exception:
@@ -1121,14 +1180,18 @@ def api_inspect():
     if game_targets and (time.monotonic() - started) < max_seconds - 4:
         try:
             with ThreadPoolExecutor(max_workers=5) as ex:
-                futs = {ex.submit(probe_game_launch, u): (t, p) for t, p, u in game_targets}
+                futs = {ex.submit(probe_game_launch, u): (t, p, img_u) for t, p, u, img_u in game_targets}
                 for fut in as_completed(futs, timeout=8):
-                    t, p = futs[fut]
+                    t, p, img_u = futs[fut]
                     try:
                         ok, reason = fut.result(timeout=1)
                         if not ok:
                             broken_games.append((t, p, reason))
                             provider_stats[p]["failed"] += 1
+                            key = f"err|{t}"
+                            if key not in seen_evidence and len(visual_evidence) < 12:
+                                seen_evidence.add(key)
+                                visual_evidence.append({"title": t, "category": "Oyun Açılış (×12)", "detail": f"{reason} ({p})", "image_url": img_u})
                     except Exception:
                         pass
         except Exception:
@@ -1210,6 +1273,7 @@ def api_inspect():
 
     payload = {
         "url": page.url, "score": score, "counts": counts, "icons": icons,
+        "visual_evidence": visual_evidence,
         "diff_summary": diff_summary, "findings": findings, "creative_ideas": creative_ideas,
         "headline": f"{host} — Puan: {score}/100 | Oyun (×12): {len(broken_games)} | Eşleşme (×8): {len(review_cards)} | Bulanık (×7): {len(blurry_images)} | Yazım (×4): {len(typo_issues)}",
         "manager_note": f"{host} | Puan {score}/100 | Oyun {len(broken_games)} | Eşleşme {len(review_cards)} | Bulanık {len(blurry_images)} | Yazım {len(typo_issues)} | SMS {sms_short}",
