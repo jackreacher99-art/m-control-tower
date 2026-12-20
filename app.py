@@ -6,7 +6,6 @@ import io
 import os
 import re
 import tempfile
-import threading
 import time
 import traceback
 from collections import defaultdict
@@ -16,6 +15,11 @@ from urllib.parse import quote, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, render_template_string, request
+
+from mct_v2 import net
+from mct_v2.config import BANNER_WORDS, ERROR_KEYWORDS, GENERIC_ICON_WORDS, HEADERS, NAV_WORDS, S, TYPO_MAP
+from mct_v2.core import ApiError, Deadline, log, new_error_id, redact
+from mct_v2.key_pool import PoolExhausted, get_pool
 
 try:
     from PIL import Image, ImageFilter
@@ -30,108 +34,7 @@ except Exception:
 
 app = Flask(__name__)
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    )
-}
-
-ERROR_KEYWORDS = (
-    "game not available", "provider error", "under maintenance",
-    "temporarily unavailable", "session expired", "launch error",
-    "saglayici hatasi", "bakimda", "oyun bulunamadi", "geo blocked",
-    "launch_url\":null", "launch_url\": null", "invalid_session",
-    "maintenance_mode", "game_disabled",
-)
-
-NAV_WORDS = {
-    "ana sayfa", "canlı casino", "canli casino", "slotlar", "canlı bahis",
-    "canli bahis", "poker", "kahve", "tombala", "zeppelin", "plinko",
-    "kazı kazan", "kazi kazan", "sanal oyunlar", "adil oyunlar",
-    "sadakat programı", "sadakat programi", "turnuvalar", "promosyonlar",
-    "favorilerim", "son kazananlar", "spor", "casino", "bonus",
-    "yeni oyunlar", "popüler", "populer",
-}
-
-BANNER_WORDS = {
-    "promosyon", "promosyonlar", "çekiliş", "cekilis", "yarışma", "yarisma",
-    "turnuva", "bonus", "hediye", "kampanya", "yılbaşı", "yilbasi", "vip",
-    "hepsini göster", "hepsini goster", "sayfaya git", "slider", "banner",
-}
-
-GENERIC_ICON_WORDS = {
-    "products", "product", "fire", "dealer", "jackpot", "playing",
-    "cards", "heart", "scroll", "down", "slot", "machine", "new",
-    "icon", "logo", "banner", "thumb", "menu", "nav", "egt", "evolution",
-    "pragmatic", "netent", "playtech", "live", "casino", "games", "game",
-    "cdn", "assets", "uploads", "images", "img", "webp", "jpg", "png",
-}
-
-TYPO_MAP = {
-    "yanlis": "yanlış", "icin": "için", "lutfen": "lütfen",
-    "tesekkur": "teşekkür", "tesekkurler": "teşekkürler",
-    "odeme": "ödeme", "odemeler": "ödemeler", "girisi": "girişi",
-    "kayit": "kayıt", "guvenlik": "güvenlik", "guvenli": "güvenli",
-    "yarisma": "yarışma", "cekilis": "çekiliş", "odul": "ödül",
-    "oduller": "ödüller", "uyelik": "üyelik", "sifre": "şifre",
-    "hesabim": "hesabım", "canli": "canlı", "hosgeldin": "hoş geldin",
-    "hos geldiniz": "hoş geldiniz", "yatirim": "yatırım",
-    "yatirimlar": "yatırımlar", "baglanti": "bağlantı", "erisim": "erişim",
-    "kampanya": "kampanya", "promosyon": "promosyon", "bonusu": "bonusu",
-    "destek": "destek",
-}
-
 LAST_AUDIT_SNAPSHOT = {}
-
-
-class SerperPool:
-    def __init__(self, env_vars=("SERPER_API_KEYS", "SERPER_API_KEY")):
-        raw = ""
-        for name in env_vars:
-            val = (os.getenv(name) or "").strip()
-            if val:
-                raw = val
-                break
-        self.keys = [k.strip() for k in raw.split(",") if k.strip()]
-        self.idx = 0
-        self.lock = threading.Lock()
-
-    @property
-    def enabled(self):
-        return len(self.keys) > 0
-
-    @property
-    def count(self):
-        return len(self.keys)
-
-    def search(self, query, num=5, timeout=10):
-        if not self.keys:
-            raise RuntimeError("Serper API key tanımlı değil.")
-        total = len(self.keys)
-        last_err = None
-        for _ in range(total):
-            with self.lock:
-                key = self.keys[self.idx % total]
-                self.idx = (self.idx + 1) % total
-            try:
-                r = requests.post(
-                    "https://google.serper.dev/search",
-                    headers={"X-API-KEY": key, "Content-Type": "application/json"},
-                    json={"q": query, "num": num},
-                    timeout=timeout,
-                )
-                if r.status_code in (401, 402, 403, 429):
-                    last_err = RuntimeError(f"Serper HTTP {r.status_code}")
-                    continue
-                r.raise_for_status()
-                return r.json()
-            except Exception as exc:
-                last_err = exc
-        raise last_err or RuntimeError("Tüm Serper anahtarları başarısız.")
-
-
-SERPER_POOL = SerperPool()
 
 HTML_PAGE = r"""<!doctype html>
 <html lang="tr">
@@ -276,7 +179,7 @@ HTML_PAGE = r"""<!doctype html>
         </div>
         <div>
           <h1>M Control Tower — Denetim &amp; Prompt Motoru</h1>
-          <p class="sub">Oyun açılış (×12), ad/görsel uyuşmazlığı (×8), bulanık/kırık görsel (×7), yazım hatası (×4) ve yazı-korumalı premium prompt.</p>
+          <p class="sub">mct_v2 modüler çekirdek • SSRF güvenli ağ • SerperPool v2 • Yazı-korumalı premium prompt.</p>
         </div>
       </div>
       <div class="badges">
@@ -698,23 +601,23 @@ HTML_PAGE = r"""<!doctype html>
 """
 
 
-def normalize_stem(text):
+def _normalize_stem(text):
     cleaned = re.sub(r"\.[a-z0-9]{2,5}$", "", (text or "").lower())
     cleaned = re.sub(r"[-_]+", " ", cleaned)
     cleaned = re.sub(r"\b[0-9a-f]{8,}\b", " ", cleaned)
     return cleaned
 
 
-def compact_alnum(text):
-    return re.sub(r"[^a-z0-9çğıöşü]+", "", normalize_stem(text))
+def _compact_alnum(text):
+    return re.sub(r"[^a-z0-9çğıöşü]+", "", _normalize_stem(text))
 
 
-def extract_numbers(text):
+def _extract_numbers(text):
     return re.findall(r"\d+", (text or "").lower())
 
 
-def extract_tokens(text):
-    words = re.findall(r"[a-z0-9çğıöşü]+", normalize_stem(text))
+def _extract_tokens(text):
+    words = re.findall(r"[a-z0-9çğıöşü]+", _normalize_stem(text))
     return {w for w in words if len(w) > 2 and w not in GENERIC_ICON_WORDS}
 
 
@@ -727,17 +630,17 @@ def is_suspicious_title(title):
 
 def check_title_image_mismatch(title, img_url, img_alt=""):
     file_name = os.path.basename(urlparse(img_url or "").path)
-    file_toks, title_toks = extract_tokens(file_name), extract_tokens(title)
-    title_nums = extract_numbers(title)
-    img_nums = extract_numbers(f"{file_name} {img_alt}")
+    file_toks, title_toks = _extract_tokens(file_name), _extract_tokens(title)
+    title_nums = _extract_numbers(title)
+    img_nums = _extract_numbers(f"{file_name} {img_alt}")
 
     if ("'" in (img_alt or "") or "’" in (img_alt or "")) and ("'" not in title and "’" not in title):
-        alt_comp = compact_alnum(img_alt)
-        t_comp = compact_alnum(title)
+        alt_comp = _compact_alnum(img_alt)
+        t_comp = _compact_alnum(title)
         if alt_comp and t_comp and difflib.SequenceMatcher(None, alt_comp, t_comp).ratio() >= 0.8:
             return True, "İsim Yazımı / Kesme İşareti Farkı (×8)", f"'{title}' ile '{img_alt}' yazım farkı taşıyor.", 8
 
-    t_comp, f_comp = compact_alnum(title), compact_alnum(file_name)
+    t_comp, f_comp = _compact_alnum(title), _compact_alnum(file_name)
     if len(t_comp) >= 3 and len(f_comp) >= 3:
         if t_comp != f_comp and (t_comp.startswith(f_comp) or f_comp.startswith(t_comp) or t_comp in f_comp or f_comp in t_comp):
             diff_part = f_comp.replace(t_comp, "", 1) if t_comp in f_comp else t_comp.replace(f_comp, "", 1)
@@ -757,15 +660,15 @@ def check_title_image_mismatch(title, img_url, img_alt=""):
     return False, "", "", 0
 
 
-def probe_image_quality(img_url, timeout=3.0):
+def probe_image_quality(img_url, deadline=None):
     if not img_url:
         return True, "görsel yok"
-    try:
-        r = requests.get(img_url, timeout=timeout, headers=HEADERS)
-        if r.status_code >= 400 or not r.content:
-            return True, f"görsel HTTP {r.status_code}"
-        if Image is not None and ImageFilter is not None:
-            im = Image.open(io.BytesIO(r.content)).convert("L")
+    fetched = net.get(img_url, deadline=deadline, timeout=3.0, retries=0, max_bytes=S.max_image_bytes)
+    if not fetched.ok or not fetched.content:
+        return True, f"görsel {fetched.error or f'HTTP {fetched.status}'}"
+    if Image is not None and ImageFilter is not None:
+        try:
+            im = Image.open(io.BytesIO(fetched.content)).convert("L")
             w, h = im.size
             if min(w, h) < 110:
                 return True, f"düşük çözünürlük ({w}×{h})"
@@ -779,11 +682,11 @@ def probe_image_quality(img_url, timeout=3.0):
             mean_edge = sum(i * c for i, c in enumerate(hist)) / total
             if mean_edge < 9.5:
                 return True, f"bulanık görsel (keskinlik {mean_edge:.1f})"
-        elif len(r.content) < 4500:
-            return True, f"çok küçük görsel ({len(r.content)}B)"
-        return False, "ok"
-    except Exception:
-        return False, "atlandı"
+        except Exception:
+            return False, "atlandı"
+    elif len(fetched.content) < 4500:
+        return True, f"çok küçük görsel ({len(fetched.content)}B)"
+    return False, "ok"
 
 
 def scan_typos(soup):
@@ -903,40 +806,29 @@ def detect_segment(title, kind):
     return "Kampanya Vitrin" if kind == "banner" else "Oyun Kartı"
 
 
-def probe_url(u, timeout=3.0):
-    try:
-        r = requests.head(u, timeout=timeout, allow_redirects=True, headers=HEADERS)
-        if r.status_code in (403, 405) or r.status_code >= 400:
-            r = requests.get(u, timeout=timeout + 1, allow_redirects=True, stream=True, headers=HEADERS)
-        return r.status_code
-    except Exception:
-        return 0
-
-
-def probe_game_launch(game_url, timeout=4.5):
-    try:
-        r = requests.get(game_url, timeout=timeout, allow_redirects=True, headers=HEADERS)
-        if r.status_code >= 400:
-            return False, f"HTTP {r.status_code}"
-        raw_body = r.text or ""
-        if len(raw_body.strip()) < 40:
-            return False, "boş açılış yanıtı"
-        body = raw_body[:15000].lower()
-        for kw in ERROR_KEYWORDS:
-            if kw in body:
-                return False, f"hata sinyali: {kw}"
-        soup = BeautifulSoup(raw_body, "html.parser")
-        iframe = soup.find("iframe", src=True)
-        if iframe:
-            isrc = iframe["src"].strip()
-            if not isrc or isrc.startswith("about:blank"):
-                return False, "boş oyun iframe"
-            icode = probe_url(urljoin(r.url, isrc), timeout=3.0)
-            if icode == 0 or icode >= 400:
-                return False, f"iframe HTTP {icode}"
-        return True, "ok"
-    except Exception:
-        return False, "açılış zaman aşımı"
+def probe_game_launch(game_url, deadline=None):
+    fetched = net.get(game_url, deadline=deadline, timeout=4.5, retries=0)
+    if not fetched.ok:
+        return False, fetched.error or f"HTTP {fetched.status}"
+    raw_body = fetched.text or ""
+    if len(raw_body.strip()) < 40:
+        return False, "boş açılış yanıtı"
+    body = raw_body[:15000].lower()
+    for kw in ERROR_KEYWORDS:
+        if kw in body:
+            return False, f"hata sinyali: {kw}"
+    soup = BeautifulSoup(raw_body, "html.parser")
+    iframe = soup.find("iframe", src=True)
+    if iframe:
+        isrc = iframe["src"].strip()
+        if not isrc or isrc.startswith("about:blank"):
+            return False, "boş oyun iframe"
+        if iframe.get("sandbox") is not None:
+            return True, "ok (sandbox iframe)"
+        ih = net.head(urljoin(fetched.url, isrc), deadline=deadline, timeout=3.0, retries=0)
+        if ih.status == 0 or ih.status >= 400:
+            return False, f"iframe HTTP {ih.status}"
+    return True, "ok"
 
 
 def classify_link(el, base_url):
@@ -953,7 +845,7 @@ def classify_link(el, base_url):
     return "probe", label, urljoin(base_url, href), urljoin(base_url, href)
 
 
-def check_sms(soup, html_text, base_url, custom_endpoint):
+def check_sms(soup, html_text, base_url, custom_endpoint, deadline=None):
     target = (custom_endpoint or "").strip()
     if not target:
         for f in soup.find_all("form"):
@@ -968,7 +860,8 @@ def check_sms(soup, html_text, base_url, custom_endpoint):
             target = urljoin(base_url, m.group(1))
     if not target:
         return "KONTROL EDİLEMEDİ", "SMS ucu bulunamadı."
-    code = probe_url(target, timeout=3.0)
+    fetched = net.head(target, deadline=deadline, timeout=3.0, retries=0)
+    code = fetched.status
     return ("UÇ AÇIK", "Yanıt veriyor.") if code in (200, 204, 400, 401, 403, 405, 422) else ("DİKKAT", f"Kod {code}")
 
 
@@ -1064,10 +957,17 @@ def compute_diff(host, current_cards, current_broken_games):
     return " | ".join(parts) if parts else "Değişiklik Yok"
 
 
+@app.errorhandler(ApiError)
+def handle_api_error(err):
+    return jsonify({"error": err.message, "code": err.code}), err.status
+
+
 @app.errorhandler(Exception)
 def handle_any_error(err):
-    last_frame = traceback.format_exc().strip().splitlines()[-1] if traceback.format_exc() else ""
-    return jsonify({"error": f"Sunucu hatası: {str(err)[:140]} ({last_frame[:100]})"}), 500
+    err_id = new_error_id()
+    log.error("err_id=%s %s", err_id, redact(traceback.format_exc()))
+    msg = redact(str(err))[:140] if S.development else f"Beklenmeyen sunucu hatası (ref: {err_id})."
+    return jsonify({"error": msg, "error_id": err_id}), 500
 
 
 @app.route("/")
@@ -1095,13 +995,13 @@ def api_creative_variant():
     title = (body.get("title") or "Asset").strip()
     prompt = (body.get("prompt") or "").strip()
     if not prompt:
-        return jsonify({"error": "Prompt eksik."}), 400
+        raise ApiError("missing_prompt", "Prompt eksik.", 400)
     try:
         mh_img = _generate_with_magic_hour_sdk(title, prompt)
         if mh_img:
             return jsonify({"image_data_or_url": mh_img, "source": "Magic Hour SDK"})
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("magic_hour hata: %s", redact(type(e).__name__))
     poll_img, poll_src = _generate_with_pollinations(prompt)
     if poll_img:
         return jsonify({"image_data_or_url": poll_img, "source": poll_src})
@@ -1110,8 +1010,7 @@ def api_creative_variant():
 
 @app.route("/api/inspect", methods=["POST"])
 def api_inspect():
-    started = time.monotonic()
-    max_seconds = 25.0
+    deadline = Deadline(S.scan_budget)
     body = request.get_json(silent=True) or {}
     raw_url = (body.get("url") or "").strip()
     sms_ep = (body.get("sms_endpoint") or "").strip()
@@ -1120,14 +1019,17 @@ def api_inspect():
     except Exception:
         game_limit = 8
     if not raw_url:
-        return jsonify({"error": "Site adresi gir."}), 400
+        raise ApiError("missing_url", "Site adresi gir.", 400)
     if not raw_url.startswith(("http://", "https://")):
         raw_url = "https://" + raw_url
-    try:
-        page = requests.get(raw_url, timeout=7, headers=HEADERS)
-        page.raise_for_status()
-    except Exception as e:
-        return jsonify({"error": f"Siteye ulaşılamıyor ({str(e)[:90]})."}), 400
+
+    parsed_req = urlparse(raw_url)
+    if not net.scan_host_allowed(parsed_req.hostname):
+        raise ApiError("host_not_allowed", "Bu alan adı MCT_ALLOWED_HOSTS listesinde değil.", 403)
+
+    page = net.get(raw_url, deadline=deadline, timeout=S.http_timeout)
+    if not page.ok or not page.content:
+        raise ApiError("fetch_failed", f"Siteye ulaşılamıyor ({page.error or f'HTTP {page.status}'}).", 400)
 
     soup = BeautifulSoup(page.text or "", "html.parser")
     icons = extract_site_icons(soup, page.url)
@@ -1144,15 +1046,15 @@ def api_inspect():
             seen_links.add(full)
             link_targets.append((label, full))
 
-    if link_targets and (time.monotonic() - started) < max_seconds - 10:
+    if link_targets and deadline.can_afford(6.0):
         try:
             with ThreadPoolExecutor(max_workers=6) as ex:
-                fut_map = {ex.submit(probe_url, u): lbl for lbl, u in link_targets}
+                fut_map = {ex.submit(net.head, u, deadline=deadline, timeout=3.0, retries=0): lbl for lbl, u in link_targets}
                 for fut in as_completed(fut_map, timeout=5):
                     try:
-                        code = fut.result(timeout=1)
-                        if code == 0 or code >= 400:
-                            real_broken_links.append((fut_map[fut], f"HTTP {code}"))
+                        fetched = fut.result(timeout=1)
+                        if fetched.status == 0 or fetched.status >= 400:
+                            real_broken_links.append((fut_map[fut], fetched.error or f"HTTP {fetched.status}"))
                     except Exception:
                         pass
         except Exception:
@@ -1217,10 +1119,10 @@ def api_inspect():
         if g_url and kind == "game" and len(game_targets) < game_limit:
             game_targets.append((title, provider, g_url, full_img))
 
-    if img_probes and (time.monotonic() - started) < max_seconds - 7:
+    if img_probes and deadline.can_afford(5.0):
         try:
             with ThreadPoolExecutor(max_workers=6) as ex:
-                futs = {ex.submit(probe_image_quality, u): (t, u) for t, u in img_probes}
+                futs = {ex.submit(probe_image_quality, u, deadline): (t, u) for t, u in img_probes}
                 for fut in as_completed(futs, timeout=5):
                     t, u = futs[fut]
                     try:
@@ -1236,10 +1138,10 @@ def api_inspect():
         except Exception:
             pass
 
-    if game_targets and (time.monotonic() - started) < max_seconds - 4:
+    if game_targets and deadline.can_afford(4.0):
         try:
             with ThreadPoolExecutor(max_workers=5) as ex:
-                futs = {ex.submit(probe_game_launch, u): (t, p, img_u) for t, p, u, img_u in game_targets}
+                futs = {ex.submit(probe_game_launch, u, deadline): (t, p, img_u) for t, p, u, img_u in game_targets}
                 for fut in as_completed(futs, timeout=8):
                     t, p, img_u = futs[fut]
                     try:
@@ -1258,15 +1160,19 @@ def api_inspect():
 
     host = urlparse(page.url).netloc
     diff_summary = compute_diff(host, [(r[0], r[3]) for r in card_records], [g for g, _, _ in broken_games])
-    sms_short, sms_detail = check_sms(soup, page.text or "", page.url, sms_ep)
+    sms_short, sms_detail = check_sms(soup, page.text or "", page.url, sms_ep, deadline=deadline)
 
-    serper_status = f"Havuz ({SERPER_POOL.count} key)" if SERPER_POOL.enabled else "Pasif"
-    if SERPER_POOL.enabled and not broken_games and (time.monotonic() - started) < max_seconds - 3:
+    pool = get_pool()
+    serper_status = pool.badge()
+    if pool.enabled and pool.healthy_count() > 0 and not broken_games and deadline.can_afford(2.5):
+        scan_cache = {}
         try:
-            SERPER_POOL.search(f"{host} status OR maintenance", num=2, timeout=4)
-            serper_status = f"Aktif ({SERPER_POOL.count} key)"
+            pool.search(f"{host} status OR maintenance", num=2, timeout=4, deadline=deadline, scan_cache=scan_cache)
+            serper_status = pool.badge()
+        except PoolExhausted as e:
+            serper_status = f"Soğumada (≈{int(e.retry_after)} sn)"
         except Exception:
-            serper_status = "Hata/Kota"
+            serper_status = pool.badge()
 
     weighted_penalty = (
         len(broken_games) * 12
@@ -1344,7 +1250,7 @@ def api_inspect():
         "diff_summary": diff_summary, "findings": findings, "creative_ideas": creative_ideas,
         "headline": f"{host} — Puan: {score}/100 | Oyun (×12): {len(broken_games)} | Eşleşme (×8): {len(review_cards)} | Bulanık (×7): {len(blurry_images)} | Yazım (×4): {len(typo_issues)}",
         "manager_note": f"{host} | Puan {score}/100 | Oyun {len(broken_games)} | Eşleşme {len(review_cards)} | Bulanık {len(blurry_images)} | Yazım {len(typo_issues)} | SMS {sms_short}",
-        "tsv": "\n".join(tsv_rows), "elapsed_sec": round(time.monotonic() - started, 2),
+        "tsv": "\n".join(tsv_rows), "elapsed_sec": round(deadline.elapsed(), 2),
     }
     ai_mode, ai_summary = build_human_summary(payload, findings)
     payload["ai_mode"], payload["ai_summary"] = ai_mode, ai_summary
