@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""M Control Tower — mct_v2 modüler çekirdeğine bağlı Flask uygulaması."""
+"""M Control Tower — mct_v2 modüler çekirdeğine ve Malt AI asistanına bağlı Flask uygulaması."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import re
 import time
@@ -25,8 +26,6 @@ from mct_v2.detectors import (
 from mct_v2.key_pool import PoolExhausted, get_pool
 from mct_v2.reporter import build_manager_note, build_tsv, calculate_score, compute_diff
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
-
 app = Flask(__name__)
 
 _RATE_BUCKETS = defaultdict(deque)
@@ -34,6 +33,9 @@ _RATE_BUCKETS = defaultdict(deque)
 
 def _check_api_guards():
     if not request.path.startswith("/api/"):
+        return
+    # Malt AI kendi oturum/token ve oran sınırını yönetir; çakışmayı önlemek için muaf tutulur.
+    if request.path.startswith("/api/assistant/"):
         return
     token = S.api_token
     if token:
@@ -1093,6 +1095,13 @@ def api_inspect():
     ai_mode, ai_summary = build_human_summary(payload, findings)
     payload["ai_mode"], payload["ai_summary"] = ai_mode, ai_summary
     return jsonify(payload)
+
+
+try:
+    from malt_assistant import register_assistant
+    register_assistant(app, serper=get_pool())
+except Exception as _malt_err:
+    log.warning("malt_assistant kaydedilemedi: %s", redact(_malt_err))
 
 
 if __name__ == "__main__":
