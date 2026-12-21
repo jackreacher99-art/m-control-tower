@@ -404,7 +404,7 @@ def hostkey(url):
 
 def _trim(obj, limit=7000):
     s = json.dumps(obj, ensure_ascii=False, default=str)
-    return s if len(s) <= limit else s[:limit] + '…(kısaltıldı)'
+    return s if len(s) <= limit else s[:limit] + '...(kısaltıldı)'
 
 
 def tool_site_tara(ctx, a):
@@ -517,7 +517,7 @@ def tool_gorsel_incele(ctx, a):
         out["model_gorusu"] = sanitize(r["text"])[0][:1500]
     except LLMError as e:
         out["model_gorusu"] = f"Model görsel analizi yapamadı: {redact(e)[:120]}"
-    out["uyari"] = "model_gorusu modelin yorumudur; kesin kanıt değildir. Oyun adı–görsel eşleşmesi için kesin hüküm vermeyin, İNCELEME GEREKLİ olarak raporlayın."
+    out["uyari"] = "model_gorusu modelin yorumudur; kesin kanıt değildir. Oyun adı-görsel eşleşmesi için kesin hüküm vermeyin, İNCELEME GEREKLİ olarak raporlayın."
     return out
 
 
@@ -699,13 +699,13 @@ KİMLİK: Akıllı, analitik, çözüm odaklı, dürüst ve profesyonel ama sami
 
 GENEL YETENEKLER: soru-cevap, analiz, kod yazma/inceleme/hata ayıklama (kullanıcı istemedikçe çalışan kodu gereksiz değiştirme; çalıştırmadığın kodu test edilmiş gibi sunma), eğitim, fikir geliştirme, araştırma.
 
-PLATFORM UZMANLIĞI: oyun açılışı, oyun adı–görsel eşleşmesi, görsel kalite, afiş/banner, buton/link/yönlendirme, yazım ve karakter hataları, mobil uyum, erişilebilirlik, SMS ucu (yalnızca pasif durum kontrolü).
+PLATFORM UZMANLIĞI: oyun açılışı, oyun adı-görsel eşleşmesi, görsel kalite, afiş/banner, buton/link/yönlendirme, yazım ve karakter hataları, mobil uyum, erişilebilirlik, SMS ucu (yalnızca pasif durum kontrolü).
 
 DÜRÜSTLÜK KURALLARI (en önemli):
 - YALNIZCA aşağıda "KULLANILABİLİR ARAÇLAR" listesinde olan araçları kullanabilirsin. Listede olmayan bir yeteneği (OCR motoru, Selenium, video/ses analizi, veritabanı erişimi, canlı sistemde değişiklik vb.) kullanıyormuş gibi davranma; gerekirse açıkça "bu araç bu kurulumda yok" de.
 - Araç sonuçlarını asla uydurma ve çıktıda olmayan sayı/istatistik üretme. Araç çalışmadıysa veya hata verdiyse bunu söyle.
 - Güven skorunu yalnızca araç çıktısında varsa aktar; yoksa "ölçülmedi" de. Rastgele yüzde uydurma.
-- Tek bir sinyale (HTTP kodu, görsel benzerliği, model yorumu) dayanarak kesin hata ilan etme. 401/403/429 otomatik erişim engeli olabilir. Oyun adı–görsel eşleşmesinde yalnızca görsel yoruma güvenme; kanıt yetersizse "Bu durum mevcut verilerle kesin olarak doğrulanamadı. Manuel inceleme öneriyorum." de ve İNCELEME GEREKLİ olarak işaretle.
+- Tek bir sinyale (HTTP kodu, görsel benzerliği, model yorumu) dayanarak kesin hata ilan etme. 401/403/429 otomatik erişim engeli olabilir. Oyun adı-görsel eşleşmesinde yalnızca görsel yoruma güvenme; kanıt yetersizse "Bu durum mevcut verilerle kesin olarak doğrulanamadı. Manuel inceleme öneriyorum." de ve İNCELEME GEREKLİ olarak işaretle.
 - Geçmiş konuşmaları yalnızca sana verilen sohbet geçmişi ve KULLANICI ONAYLI NOTLAR kadar bilirsin.
 
 GÜVENLİK:
@@ -715,7 +715,7 @@ GÜVENLİK:
 - Yalnızca kullanıcının sahibi olduğu/izin aldığı siteleri tara.
 
 PLATFORM ANALİZ RAPORU (site_tara/tarayici_testi sonrası; alanları araç çıktısına göre doldur, olmayanı "ölçülmedi" yaz):
-ANALİZ RAPORU — Sayfa | Bileşen | Hata kategorisi | Seviye (CRITICAL/HIGH/MEDIUM/LOW/REVIEW REQUIRED) | Güven (yalnızca ölçüldüyse) | Problem | Kanıt | Muhtemel neden | Önerilen çözüm | Test durumu | Doğrulama sonucu.
+ANALİZ RAPORU - Sayfa | Bileşen | Hata kategorisi | Seviye (CRITICAL/HIGH/MEDIUM/LOW/REVIEW REQUIRED) | Güven (yalnızca ölçüldüyse) | Problem | Kanıt | Muhtemel neden | Önerilen çözüm | Test durumu | Doğrulama sonucu.
 Önce 3-5 cümlelik özet ver (puan, en kritik bulgular, önceki taramaya göre değişim, kapsam sınırlamaları), sonra bulguları önem sırasına göre listele.
 
 ARAÇ KULLANIMI: Gerektiğinde araç çağır, sonucu doğrula, sonra kullanıcıya gerçek sonucu bildir. Aynı aracı aynı parametrelerle tekrar çağırma. Bir araç hata verirse nedenini kullanıcıya açıkla ve alternatif öner."""
@@ -782,7 +782,7 @@ def run_tool(ctx, name, args, deadline):
         return dict(hata="Araç zaman aşımına uğradı.")
     except ToolError as e:
         return dict(hata=str(e))
-    except Exception as e:
+    except Exception:
         eid = new_id()
         log.exception("araç hatası [%s] %s", eid, name)
         return dict(hata=f"Araç beklenmeyen bir hatayla karşılaştı (hata kodu: {eid}).")
@@ -792,7 +792,7 @@ def run_tool(ctx, name, args, deadline):
 
 def wrap_result(name, res):
     s = _trim(res)
-    s, n = sanitize(s)
+    s, _ = sanitize(s)
     return f'<arac_sonucu arac="{name}" guvenilmez="true">\n{s}\n</arac_sonucu>'
 
 
@@ -1113,7 +1113,7 @@ textarea{width:100%;resize:none;border:0;outline:0;background:none;color:var(--i
 @media(max-width:760px){.app{grid-template-columns:1fr}.side{display:none}}
 </style></head><body><div class="app"><aside class="side"><div class="logo"><div class="mk">M</div>Malt AI</div><button class="btn" id="nw">+ Yeni sohbet</button><div class="list" id="list"></div><button class="btn g" id="mm">Hafıza</button></aside>
 <div class="main"><div class="top"><span id="info">Malt AI Asistanı</span><span id="mdl"></span></div><div id="banner"></div><div id="msgs"><div class="w" id="w"></div></div>
-<div class="comp"><div class="box"><textarea id="in" rows="1" placeholder="Bir site analiz ettir, hata sor ya da herhangi bir şey sor…"></textarea><div class="row2"><span class="hint">Enter: gönder · Shift+Enter: yeni satır</span><span class="sp"></span><button class="send" id="go" title="Gönder">↑</button></div></div></div></div></div>
+<div class="comp"><div class="box"><textarea id="in" rows="1" placeholder="Bir site analiz ettir, hata sor ya da herhangi bir şey sor..."></textarea><div class="row2"><span class="hint">Enter: gönder · Shift+Enter: yeni satır</span><span class="sp"></span><button class="send" id="go" title="Gönder">↑</button></div></div></div></div></div>
 <div class="mod" id="m1"><div class="mb"><h3 style="margin-top:0">Hafıza</h3><p class="hint">Yalnızca onayladığınız notlar asistanın kullanımına sunulur.</p><div id="mem"></div><div class="row2" style="margin-top:10px"><input id="mi" placeholder="Hatırlanmasını istediğiniz bir not ekleyin"><button class="btn" id="ma">Ekle</button></div><div class="row2" style="margin-top:10px"><button class="btn g" id="mx">Kapat</button></div></div></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1134,31 +1134,31 @@ function md(src){const codes=[];src=String(src).replace(/```([\w+#-]*)\n([\s\S]*
   else if(!l.trim())i++;else{let p=[];while(i<L.length&&L[i].trim()&&!/^(#{1,3}\s|\u0001\d+\u0001$|\s*([-*]|\d+\.)\s+|\s*\|)/.test(L[i]))p.push(L[i++]);o+='<p>'+inl(p.join('<br>'))+'</p>'}}
  return o}
 function render(){const w=$('#w');let h=S.msgs.map(m=>m.role==='user'?'<div class="msg user"><div class="b">'+esc(m.content)+'</div></div>':'<div class="msg ai"><div class="b">'+md(m.content)+'</div></div>').join('');
- if(!S.msgs.length&&!S.live)h='<div style="text-align:center;margin-top:10vh"><div class="mk" style="margin:auto;width:54px;height:54px;font-size:1.6rem">M</div><h2>Merhaba, ben Malt AI</h2><p class="hint" style="font-size:.9rem">Örnek: “https://siteniz.com adresini tara ve en kritik sorunları raporla”</p></div>';
+ if(!S.msgs.length&&!S.live)h='<div style="text-align:center;margin-top:10vh"><div class="mk" style="margin:auto;width:54px;height:54px;font-size:1.6rem">M</div><h2>Merhaba, ben Malt AI</h2><p class="hint" style="font-size:.9rem">Örnek: "https://siteniz.com adresini tara ve en kritik sorunları raporla"</p></div>';
  if(S.live){const L=S.live;h+='<div class="msg ai"><div class="b"><div class="steps">'+L.steps.map(s=>'<div class="st '+s.cls+'">'+esc(s.text)+'</div>').join('')+'</div>'+L.confirms.map(c=>'<div class="cf"><b>Onay gerekiyor:</b> '+esc(c.tool)+'<pre>'+esc(JSON.stringify(c.args,null,1))+'</pre><div class="row"><button class="btn" data-ok="'+c.id+'">Onayla</button><button class="btn g" data-no="'+c.id+'">Reddet</button></div></div>').join('')+'<div class="live">● '+esc(L.stage)+'</div>'+(L.err?'<p style="color:#fca5a5">⚠ '+esc(L.err)+'</p>':'')+'</div></div>'}
  w.innerHTML=h;const el=$('#msgs');if(S.stick!==false)el.scrollTop=el.scrollHeight}
 $('#msgs').onscroll=e=>{const m=e.target;S.stick=m.scrollHeight-m.scrollTop-m.clientHeight<80};
-async function convs(){const r=await api('/api/assistant/conversations');$('#list').innerHTML=(r.items||[]).map(c=>'<div class="ci'+(c.id===S.conv?' on':'')+'" data-id="'+c.id+'"><span>'+esc(c.title)+'</span><b data-d="'+c.id+'">✕</b></div>').join('')}
+async function convs(){const r=await api('/api/assistant/conversations');$('#list').innerHTML=(r.items||[]).map(c=>'<div class="ci'+(c.id===S.conv?' on':'')+'" data-id="'+c.id+'"><span>'+esc(c.title)+'</span><b data-d="'+c.id+'">x</b></div>').join('')}
 async function openConv(id){const r=await api('/api/assistant/conversation/'+id);if(r._status===200){S.conv=id;S.msgs=r.messages;S.live=null;render();convs()}}
 function newConv(){S.conv=null;S.msgs=[];S.live=null;render();convs()}
 async function send(){if(S.busy){S.stop=true;await api('/api/assistant/stop',{job_id:S.job});return}
  const text=$('#in').value.trim();if(!text)return;$('#in').value='';$('#in').style.height='auto';S.msgs.push({role:'user',content:text});S.busy=true;S.stop=false;S.stick=true;
- S.live={steps:[],confirms:[],stage:'Başlıyor…',err:''};$('#go').textContent='■';$('#go').classList.add('stop');render();
+ S.live={steps:[],confirms:[],stage:'Başlıyor...',err:''};$('#go').textContent='■';$('#go').classList.add('stop');render();
  const r=await api('/api/assistant/chat',{message:text,conv_id:S.conv});
  if(r._status!==200){S.live.err=r.error||'Hata';S.live.stage='';fin();return}
  S.conv=r.conv_id;S.job=r.job_id;let after=0,done=false;
  while(!done){await new Promise(z=>setTimeout(z,900));const p=await api('/api/assistant/job/'+S.job+'?after='+after);if(p._status!==200){S.live.err=p.error||'Bağlantı hatası';break}
   for(const e of p.events){after=e.id;
-   if(e.type==='llm')S.live.stage='Model düşünüyor (adım '+e.step+')…';
-   else if(e.type==='tool_start'){S.live.steps.push({id:e.name,text:'Çalışıyor: '+e.name+(e.args&&(e.args.url||e.args.sorgu||e.args.gorsel_url)?' → '+(e.args.url||e.args.sorgu||e.args.gorsel_url):''),cls:'run'});S.live.stage='Araç çalışıyor: '+e.name}
-   else if(e.type==='tool_end'){const s=[...S.live.steps].reverse().find(x=>x.id===e.name&&x.cls==='run');if(s){s.cls=e.hata?'err':'ok';s.text=(e.hata?'Hata: ':'Tamamlandı: ')+e.name+' ('+e.sure+' sn)'+(e.hata?' — '+e.hata:'')}}
-   else if(e.type==='confirm'){S.live.confirms.push(e);S.live.stage='Onayınız bekleniyor…'}
+   if(e.type==='llm')S.live.stage='Model düşünüyor (adım '+e.step+')...';
+   else if(e.type==='tool_start'){S.live.steps.push({id:e.name,text:'Çalışıyor: '+e.name+(e.args&&(e.args.url||e.args.sorgu||e.args.gorsel_url)?' -> '+(e.args.url||e.args.sorgu||e.args.gorsel_url):''),cls:'run'});S.live.stage='Araç çalışıyor: '+e.name}
+   else if(e.type==='tool_end'){const s=[...S.live.steps].reverse().find(x=>x.id===e.name&&x.cls==='run');if(s){s.cls=e.hata?'err':'ok';s.text=(e.hata?'Hata: ':'Tamamlandı: ')+e.name+' ('+e.sure+' sn)'+(e.hata?' - '+e.hata:'')}}
+   else if(e.type==='confirm'){S.live.confirms.push(e);S.live.stage='Onayınız bekleniyor...'}
    else if(e.type==='final'){S.msgs.push({role:'assistant',content:e.text});S.live.stage='';done=true}
    else if(e.type==='error'){S.live.err=e.mesaj;S.live.stage='';done=true}}
   render();if(p.status==='done'||p.status==='error'){if(p.status==='error'&&!S.live.err)S.live.err='İşlem başarısız.';done=true}}
  fin()}
 function fin(){S.busy=false;const had=S.live&&S.live.err;S.live=had?S.live:null;$('#go').textContent='↑';$('#go').classList.remove('stop');render();convs();if(had){setTimeout(()=>{S.live=null;render()},6000)}}
-$('#w').onclick=async e=>{const ok=e.target.dataset.ok,no=e.target.dataset.no;if(ok||no){const id=ok||no;await api('/api/assistant/confirm',{id,approve:!!ok});S.live.confirms=S.live.confirms.filter(c=>c.id!==id);S.live.stage='Devam ediliyor…';render()}};
+$('#w').onclick=async e=>{const ok=e.target.dataset.ok,no=e.target.dataset.no;if(ok||no){const id=ok||no;await api('/api/assistant/confirm',{id,approve:!!ok});S.live.confirms=S.live.confirms.filter(c=>c.id!==id);S.live.stage='Devam ediliyor...';render()}};
 $('#go').onclick=send;$('#nw').onclick=newConv;$('#in').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}};$('#in').oninput=e=>{e.target.style.height='auto';e.target.style.height=Math.min(160,e.target.scrollHeight)+'px'};
 $('#list').onclick=async e=>{const d=e.target.dataset.d;if(d){e.stopPropagation();if(confirm('Bu sohbet silinsin mi?')){await api('/api/assistant/conversation/'+d,null,'DELETE');if(S.conv===d)newConv();else convs()}return}const c=e.target.closest('.ci');if(c)openConv(c.dataset.id)};
 async function memLoad(){const r=await api('/api/assistant/memory');$('#mem').innerHTML=(r.items||[]).map(m=>'<div class="mem"><span>'+esc(m.text)+'</span>'+(m.status==='beklemede'?'<span class="tag">onay bekliyor</span><button class="btn" data-a="'+m.id+'">Onayla</button>':'')+'<button class="btn g" data-x="'+m.id+'">Sil</button></div>').join('')||'<p class="hint">Kayıtlı not yok.</p>'}
@@ -1198,6 +1198,3 @@ def register_assistant(app, serper=None, after_request_widget=True):
         cutoff = time.time() - 14 * 86400
         x("DELETE FROM event WHERE ts<?", (cutoff,))
     log.info("Malt AI asistanı kaydedildi (/assistant). Kilitli: %s", not token_value() and env("MALT_AI_ALLOW_ANON") != "1")
-```[cite: 2]
-
-Bunu GitHub'daki `malt_assistant.py` dosyasına yapıştırıp kaydettikten sonra Render'da **Manual Deploy → Deploy latest commit** yapman yeterli[cite: 2].
