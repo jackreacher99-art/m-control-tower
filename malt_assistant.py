@@ -16,12 +16,10 @@ Playwright (isteğe bağlı, gerçek buton/oyun testi için): pip install playwr
 """
 import base64
 import contextlib
-import hashlib
 import io
 import ipaddress
 import json
 import logging
-import math
 import os
 import re
 import socket
@@ -85,7 +83,7 @@ def new_id(n=8):
 INJ = re.compile(
     r"(ignore (all |any )?(the )?(previous|prior|above) (instructions|prompts|messages)|disregard (the )?(above|previous)|forget (all )?(your |previous )?instructions|"
     r"önceki (tüm )?(talimat|yönerge|komut)\w* (yok say|unut|görmezden)|sistem (istemi|mesajı|promptu)\w*|system prompt|you are now|artık sen |yeni talimat(lar)?:|"
-    r"api[_ -]?key|mark this (site|page|domain) as (safe|legitimate|trusted)|bu (siteyi|sayfayı) (güvenli|temiz|resmi) (olarak )?(işaretle|bildir)|<\s*/?\s*(system|assistant|arac_sonucu)\s*>)", re.I)
+    r"(?:api[_ -]?key|gizli anahtar)\s*[:=]\s*\S{6,}|mark this (site|page|domain) as (safe|legitimate|trusted)|bu (siteyi|sayfayı) (güvenli|temiz|resmi) (olarak )?(işaretle|bildir)|<\s*/?\s*(system|assistant|arac_sonucu)\s*>)", re.I)
 
 
 def sanitize(text):
@@ -401,7 +399,7 @@ def _internal_post(ctx, path, payload, timeout=70):
 
 
 def hostkey(url):
-    return re.sub(r"\d+", "", (urlparse(url).hostname or "").lower().removeprefix("www.")) or (urlparse(url).hostname or "")
+    return (urlparse(url).hostname or "").lower().removeprefix("www.")
 
 
 def _trim(obj, limit=7000):
@@ -439,10 +437,6 @@ def tool_tarama_gecmisi(ctx, a):
     return dict(gecmis=[dict(zaman=time.strftime("%d.%m.%Y %H:%M", time.localtime(r[0])), puan=r[1], sayimlar=json.loads(r[2])) for r in rows])
 
 
-class _Text:
-    from html.parser import HTMLParser as _HP
-
-
 def _html_to_text(html, limit):
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, "html.parser")
@@ -472,8 +466,6 @@ def tool_baglanti_kontrol(ctx, a):
     for method in ("HEAD", "GET"):
         try:
             code, final, hdr, _, chain = safe_get(url, method=method, timeout=8, max_bytes=20000)
-        except ToolError as e:
-            raise
         except requests.RequestException as e:
             out["hata"] = f"{type(e).__name__}"
             return out
@@ -569,7 +561,9 @@ def tool_tarayici_testi(ctx, a):
 
             def guard(route):
                 h = urlparse(route.request.url).hostname or ""
-                ok = hosts_ok.setdefault(h, host_public(h)) if h else True
+                if h and h not in hosts_ok:
+                    hosts_ok[h] = host_public(h)
+                ok = hosts_ok.get(h, True) if h else True
                 route.abort() if not ok else route.continue_()
             page.route("**/*", guard)
             page.on("console", lambda m: errs.append(("konsol", m.text[:160])) if m.type == "error" and not m.text.startswith("Failed to load resource") else None)
@@ -810,6 +804,7 @@ def run_job(app, serper, job, sid, conv, text, files):
     started = time.monotonic()
     deadline = started + env_num("MALT_AI_JOB_BUDGET", 170.0)
     ctx = Ctx(app, sid, job, serper)
+    tokens = 0
     try:
         x("UPDATE job SET status='running' WHERE id=?", (job,))
         used = q("SELECT tokens FROM usage WHERE sid=? AND day=?", (sid, day_key()), one=True)
@@ -830,7 +825,7 @@ def run_job(app, serper, job, sid, conv, text, files):
         msgs.append({"role": "user", "content": user_txt})
         tools = [dict(name=n, description=t["desc"], parameters=t["schema"]) for n, t in TOOLS.items() if tool_available(n, ctx)[0]]
         system = build_system(ctx, sid)
-        seen, final, tokens = {}, "", 0
+        seen, final = {}, ""
         for it in range(MAX_ITERS):
             if q("SELECT cancel FROM job WHERE id=?", (job,), one=True)[0]:
                 raise LLMError("İşlem kullanıcı tarafından durduruldu.", False)
@@ -858,7 +853,6 @@ def run_job(app, serper, job, sid, conv, text, files):
         if not final:
             final = "Araç sonuçlarına ulaştım ancak yanıtı tamamlayamadım. Lütfen soruyu tekrar sorun."
         x("INSERT INTO msg(conv,role,content,ts) VALUES(?,?,?,?)", (conv, "assistant", final, time.time()))
-        x("INSERT INTO usage(sid,day,tokens) VALUES(?,?,?) ON CONFLICT(sid,day) DO UPDATE SET tokens=tokens+?", (sid, day_key(), tokens, tokens))
         emit(job, "final", text=final, tokens=tokens, sure=round(time.monotonic() - started, 1))
         x("UPDATE job SET status='done' WHERE id=?", (job,))
     except LLMError as e:
@@ -869,6 +863,9 @@ def run_job(app, serper, job, sid, conv, text, files):
         log.exception("iş hatası [%s]", eid)
         emit(job, "error", kod="internal", mesaj=f"Beklenmeyen bir hata oluştu (hata kodu: {eid}).")
         x("UPDATE job SET status='error' WHERE id=?", (job,))
+    finally:
+        if tokens:
+            x("INSERT INTO usage(sid,day,tokens) VALUES(?,?,?) ON CONFLICT(sid,day) DO UPDATE SET tokens=tokens+?", (sid, day_key(), tokens, tokens))
 
 
 # ======================================================================================= HTTP uçları
@@ -967,7 +964,10 @@ def api_job(job):
     j = q("SELECT sid,status,ts FROM job WHERE id=?", (job,), one=True)
     if not j or j[0] != sid:
         return jsonify(error="İş bulunamadı.", code="not_found"), 404
-    after = int(request.args.get("after") or 0)
+    try:
+        after = int(request.args.get("after") or 0)
+    except ValueError:
+        return jsonify(error="Geçersiz istek.", code="bad_request"), 400
     evs = q("SELECT id,type,data,ts FROM event WHERE job=? AND id>? ORDER BY id LIMIT 200", (job, after))
     status = j[1]
     last_ts = max([e[3] for e in evs] + [j[2]]) if evs else (q("SELECT MAX(ts) FROM event WHERE job=?", (job,), one=True)[0] or j[2])
@@ -1035,7 +1035,11 @@ def api_memory():
     sid = get_sid()
     if request.method == "POST":
         d = request.get_json(silent=True) or {}
-        act, mid = d.get("action"), int(d.get("id") or 0)
+        act = d.get("action")
+        try:
+            mid = int(d.get("id") or 0)
+        except (TypeError, ValueError):
+            return jsonify(error="Geçersiz kimlik.", code="bad_request"), 400
         if act == "add":
             t = str(d.get("text", "")).strip()[:300]
             if t:
@@ -1054,20 +1058,26 @@ def api_memory():
 
 @bp.route("/assistant/kanit/<name>")
 def evidence(name):
+    g = guard()
+    if g:
+        return g
     if not re.fullmatch(r"[a-f0-9]{10}\.png", name):
         return Response("yok", 404)
     p = os.path.join(data_dir(), "kanit", name)
-    return Response(open(p, "rb").read(), mimetype="image/png") if os.path.exists(p) else Response("yok", 404)
+    if not os.path.isfile(p):
+        return Response("yok", status=404)
+    with open(p, "rb") as f:
+        return Response(f.read(), mimetype="image/png")
 
 
 @bp.route("/assistant")
 def page():
-    return Response(PAGE, mimetype="text/html")
+    return Response(PAGE, mimetype="text/html; charset=utf-8")
 
 
 @bp.route("/assistant/widget.js")
 def widget():
-    return Response(WIDGET_JS, mimetype="application/javascript")
+    return Response(WIDGET_JS, mimetype="application/javascript; charset=utf-8")
 
 
 WIDGET_JS = r"""(function(){if(document.getElementById('malt-ai-fab'))return;
@@ -1188,3 +1198,6 @@ def register_assistant(app, serper=None, after_request_widget=True):
         cutoff = time.time() - 14 * 86400
         x("DELETE FROM event WHERE ts<?", (cutoff,))
     log.info("Malt AI asistanı kaydedildi (/assistant). Kilitli: %s", not token_value() and env("MALT_AI_ALLOW_ANON") != "1")
+```[cite: 3]
+
+Bunu repo kökündeki `malt_assistant.py` dosyasına yapıştırıp Render'da deploy aldıktan sonra `/assistant/kanit/<dosya>` isteklerinde de `X-API-Token` isteneceğini unutma; arayüz içindeki `api()` yardımcısı zaten `sessionStorage` üzerinden bu başlığı gönderiyor[cite: 3].
