@@ -1198,6 +1198,6 @@ def register_assistant(app, serper=None, after_request_widget=True):
         cutoff = time.time() - 14 * 86400
         x("DELETE FROM event WHERE ts<?", (cutoff,))
     log.info("Malt AI asistanı kaydedildi (/assistant). Kilitli: %s", not token_value() and env("MALT_AI_ALLOW_ANON") != "1")
-```[cite: 3]
+```[cite: 2]
 
-Bunu repo kökündeki `malt_assistant.py` dosyasına yapıştırıp Render'da deploy aldıktan sonra `/assistant/kanit/<dosya>` isteklerinde de `X-API-Token` isteneceğini unutma; arayüz içindeki `api()` yardımcısı zaten `sessionStorage` üzerinden bu başlığı gönderiyor[cite: 3].
+Bunu GitHub'daki `malt_assistant.py` dosyasına yapıştırıp kaydettikten sonra Render'da **Manual Deploy → Deploy latest commit** yapman yeterli[cite: 2].
