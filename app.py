@@ -1,40 +1,60 @@
-import base64
-import difflib
-import glob
-import hashlib
-import io
+# -*- coding: utf-8 -*-
+"""M Control Tower — mct_v2 modüler çekirdeğine bağlı Flask uygulaması."""
 import os
 import re
-import tempfile
 import time
 import traceback
-from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections import defaultdict, deque
 from urllib.parse import quote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, render_template_string, request
 
+from mct_v2 import __version__ as MCT_VERSION
 from mct_v2 import net
-from mct_v2.config import BANNER_WORDS, ERROR_KEYWORDS, GENERIC_ICON_WORDS, HEADERS, NAV_WORDS, S, TYPO_MAP
+from mct_v2.config import BANNER_WORDS, ERROR_KEYWORDS, HEADERS, NAV_WORDS, S
 from mct_v2.core import ApiError, Deadline, log, new_error_id, redact
+from mct_v2.creative_engine import build_prompt_en, generate_creative_variant
+from mct_v2.detectors import (
+    check_title_image_mismatch,
+    is_suspicious_title,
+    probe_image_quality,
+    scan_typos,
+)
 from mct_v2.key_pool import PoolExhausted, get_pool
+from mct_v2.reporter import build_manager_note, build_tsv, calculate_score, compute_diff
 
-try:
-    from PIL import Image, ImageFilter
-except Exception:
-    Image = None
-    ImageFilter = None
-
-try:
-    from magic_hour import Client as MagicHourClient
-except Exception:
-    MagicHourClient = None
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 app = Flask(__name__)
 
-LAST_AUDIT_SNAPSHOT = {}
+_RATE_BUCKETS = defaultdict(deque)
+
+
+def _check_api_guards():
+    if not request.path.startswith("/api/"):
+        return
+    token = S.api_token
+    if token:
+        provided = (request.headers.get("X-API-Token") or "").strip()
+        if provided != token:
+            raise ApiError("unauthorized", "Geçersiz veya eksik X-API-Token.", 401)
+    limit = max(1, S.rate_per_min)
+    client_ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "local").split(",")[0].strip()
+    now = time.monotonic()
+    q = _RATE_BUCKETS[client_ip]
+    while q and now - q[0] > 60.0:
+        q.popleft()
+    if len(q) >= limit:
+        raise ApiError("rate_limited", "Dakikalık istek sınırına ulaşıldı.", 429)
+    q.append(now)
+
+
+@app.before_request
+def _before_request():
+    _check_api_guards()
+
 
 HTML_PAGE = r"""<!doctype html>
 <html lang="tr">
@@ -384,7 +404,7 @@ HTML_PAGE = r"""<!doctype html>
         const res = await fetch("/api/creative-variant", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title, image_url: studioImageData, prompt })
+          body: JSON.stringify({ title, image_url: studioImageData, prompt, aspect_hint: studioAspectHint })
         });
         const raw = await res.text();
         let d;
@@ -601,160 +621,6 @@ HTML_PAGE = r"""<!doctype html>
 """
 
 
-def _normalize_stem(text):
-    cleaned = re.sub(r"\.[a-z0-9]{2,5}$", "", (text or "").lower())
-    cleaned = re.sub(r"[-_]+", " ", cleaned)
-    cleaned = re.sub(r"\b[0-9a-f]{8,}\b", " ", cleaned)
-    return cleaned
-
-
-def _compact_alnum(text):
-    return re.sub(r"[^a-z0-9çğıöşü]+", "", _normalize_stem(text))
-
-
-def _extract_numbers(text):
-    return re.findall(r"\d+", (text or "").lower())
-
-
-def _extract_tokens(text):
-    words = re.findall(r"[a-z0-9çğıöşü]+", _normalize_stem(text))
-    return {w for w in words if len(w) > 2 and w not in GENERIC_ICON_WORDS}
-
-
-def is_suspicious_title(title):
-    t = (title or "").strip()
-    if not t or len(t) < 2 or re.fullmatch(r"[\d\W_]+", t):
-        return True
-    return any(k in t.lower() for k in ("undefined", "null", "nan", "lorem", "test title"))
-
-
-def check_title_image_mismatch(title, img_url, img_alt=""):
-    file_name = os.path.basename(urlparse(img_url or "").path)
-    file_toks, title_toks = _extract_tokens(file_name), _extract_tokens(title)
-    title_nums = _extract_numbers(title)
-    img_nums = _extract_numbers(f"{file_name} {img_alt}")
-
-    if ("'" in (img_alt or "") or "’" in (img_alt or "")) and ("'" not in title and "’" not in title):
-        alt_comp = _compact_alnum(img_alt)
-        t_comp = _compact_alnum(title)
-        if alt_comp and t_comp and difflib.SequenceMatcher(None, alt_comp, t_comp).ratio() >= 0.8:
-            return True, "İsim Yazımı / Kesme İşareti Farkı (×8)", f"'{title}' ile '{img_alt}' yazım farkı taşıyor.", 8
-
-    t_comp, f_comp = _compact_alnum(title), _compact_alnum(file_name)
-    if len(t_comp) >= 3 and len(f_comp) >= 3:
-        if t_comp != f_comp and (t_comp.startswith(f_comp) or f_comp.startswith(t_comp) or t_comp in f_comp or f_comp in t_comp):
-            diff_part = f_comp.replace(t_comp, "", 1) if t_comp in f_comp else t_comp.replace(f_comp, "", 1)
-            return True, "Sonek / Versiyon Uyuşmazlığı (×8)", f"'{title}' ile '{file_name}' kök farkı: '{diff_part or '?'}'.", 8
-
-    if title_nums and img_nums and title_nums != img_nums:
-        return True, "Versiyon / Sayı Uyuşmazlığı (×8)", f"'{title}' ({','.join(title_nums)}) != '{file_name}' ({','.join(img_nums)})", 8
-
-    if len(t_comp) >= 4 and len(f_comp) >= 3:
-        ratio = difflib.SequenceMatcher(None, t_comp, f_comp).ratio()
-        if (t_comp in f_comp or f_comp in t_comp) and t_comp != f_comp and ratio < 0.96:
-            return True, "Ad-Görsel Eksik/Fazla Karakter (×8)", f"'{title}' ile '{file_name}' birebir aynı değil.", 8
-
-    if file_toks and not file_toks.issubset(GENERIC_ICON_WORDS) and title_toks and not (title_toks & file_toks):
-        return True, "Ad-Görsel Uyuşmazlığı (×5)", f"Kart '{title}', dosya '{file_name}'.", 5
-
-    return False, "", "", 0
-
-
-def probe_image_quality(img_url, deadline=None):
-    if not img_url:
-        return True, "görsel yok"
-    fetched = net.get(img_url, deadline=deadline, timeout=3.0, retries=0, max_bytes=S.max_image_bytes)
-    if not fetched.ok or not fetched.content:
-        return True, f"görsel {fetched.error or f'HTTP {fetched.status}'}"
-    if Image is not None and ImageFilter is not None:
-        try:
-            im = Image.open(io.BytesIO(fetched.content)).convert("L")
-            w, h = im.size
-            if min(w, h) < 110:
-                return True, f"düşük çözünürlük ({w}×{h})"
-            ratio = max(w, h) / max(1, min(w, h))
-            if ratio > 2.8:
-                return True, f"oran/kırpma riski ({w}×{h})"
-            small = im.resize((160, max(1, int(160 * h / max(1, w)))))
-            edges = small.filter(ImageFilter.FIND_EDGES)
-            hist = edges.histogram()
-            total = sum(hist) or 1
-            mean_edge = sum(i * c for i, c in enumerate(hist)) / total
-            if mean_edge < 9.5:
-                return True, f"bulanık görsel (keskinlik {mean_edge:.1f})"
-        except Exception:
-            return False, "atlandı"
-    elif len(fetched.content) < 4500:
-        return True, f"çok küçük görsel ({len(fetched.content)}B)"
-    return False, "ok"
-
-
-def scan_typos(soup):
-    issues, seen = [], set()
-    candidates = []
-    for tag in soup.find_all(["title", "h1", "h2", "h3", "h4", "p", "li", "button", "a", "span", "label"])[:450]:
-        txt = re.sub(r"\s+", " ", tag.get_text(" ", strip=True)).strip()
-        if 2 <= len(txt) <= 220:
-            candidates.append((tag.name, txt))
-    for meta in soup.find_all("meta"):
-        if (meta.get("name") or "").lower() == "description" and meta.get("content"):
-            candidates.append(("meta", meta["content"].strip()))
-    for el in soup.find_all(["img", "input"])[:120]:
-        for attr in ("alt", "placeholder", "aria-label"):
-            val = (el.get(attr) or "").strip()
-            if len(val) >= 3:
-                candidates.append((attr, val))
-
-    for src_tag, txt in candidates:
-        low = txt.lower()
-        found_fixes = []
-        if "\ufffd" in txt or re.search(r"[ÃÄÅ][A-Za-z0-9]", txt) or "â€" in txt:
-            found_fixes.append("bozuk karakter (encoding)")
-        if re.search(r"\s+[.,!?;:]", txt) or re.search(r" {2,}", txt):
-            found_fixes.append("boşluk/noktalama")
-        if re.search(r"\b([a-zçğıöşü]{2,})\s+\1\b", low):
-            found_fixes.append("tekrarlanan kelime")
-        for w in re.findall(r"[a-zçğıöşü]+", low):
-            if w in TYPO_MAP and w != TYPO_MAP[w]:
-                found_fixes.append(f"'{w}' -> '{TYPO_MAP[w]}'")
-        if found_fixes:
-            key = f"{txt[:45]}|{'|'.join(found_fixes[:2])}"
-            if key not in seen:
-                seen.add(key)
-                issues.append((txt[:65], f"[{src_tag}] " + ", ".join(found_fixes[:3])))
-        if len(issues) >= 30:
-            break
-    return issues
-
-
-def build_prompt_en(title, mode="banner_16_9", quality="ultra", aspect_hint="16:9", tone_hint="obsidian-gold"):
-    subject = re.sub(r"\s+", " ", (title or "campaign asset")).strip()
-    q_map = {
-        "ultra": "ultra-sharp photographic clarity, rich brushed 24k gold and dark bronze accents, controlled studio rim lighting, clean depth of field",
-        "editorial": "refined luxury editorial lighting, balanced contrast, clean material texture, subtle ambient glow",
-        "kinetic": "high-impact motion-grade visual polish, crisp specular highlights, clean dark-room separation",
-    }
-    q_text = q_map.get(quality, q_map["ultra"])
-    text_lock = (
-        "STRICT TEXT & IDENTITY LOCK: keep ALL existing poster text, headlines, badges, numbers, and logos 100% untouched, "
-        "legible, uncropped, and in their original positions; DO NOT rewrite, translate, add, or remove any text; "
-        f"preserve site identity and {tone_hint} color harmony without altering brand DNA"
-    )
-    neg = "NO altered text, NO extra words, NO gibberish letters, NO logo redesign, NO cropped edges, NO blur, NO watermark"
-
-    if mode == "icon_3d":
-        return f"Subject: 3D UI icon polish for '{subject}' keeping existing silhouette and any existing emblem intact. Visuals: {q_text}, {tone_hint} palette. Framing: centered {aspect_hint}. {text_lock}. Negative: {neg}."
-    if mode == "reimagine_img2img":
-        return f"Subject: faithful img2img visual enhancement for '{subject}'. Visuals: {q_text}, {tone_hint} palette. Framing: {aspect_hint}. {text_lock}. Negative: {neg}."
-    if mode == "mobile_9_16":
-        return f"Subject: vertical mobile poster visual upgrade for '{subject}' focusing strictly on artwork, lighting, and background polish. Framing: 9:16 portrait. Visuals: {q_text}. {text_lock}. Negative: {neg}."
-    if mode == "vitrin_fix":
-        return f"Subject: clean showcase card visual restoration for '{subject}' with crisp artwork and accurate version framing. Framing: {aspect_hint}. Visuals: {q_text}. {text_lock}. Negative: {neg}."
-    if mode == "key_visual":
-        return f"Subject: flagship key visual lighting and material upgrade for '{subject}'. Framing: {aspect_hint}. Visuals: {q_text}. {text_lock}. Negative: {neg}."
-    return f"Subject: wide promotional poster visual upgrade for '{subject}' focusing strictly on background depth, subject sharpness, and premium lighting. Framing: 16:9 widescreen. Visuals: {q_text}. {text_lock}. Negative: {neg}."
-
-
 def extract_site_icons(soup, base_url):
     icons, seen = [], set()
     for img in soup.find_all("img")[:120]:
@@ -765,8 +631,10 @@ def extract_site_icons(soup, base_url):
         low_path = urlparse(full).path.lower()
         cls_blob = " ".join(img.get("class") or []).lower()
         alt = (img.get("alt") or img.get("title") or "").strip()
-        if not (any(k in low_path for k in ("icon", "ico", "svg", "nav", "menu", "tab", "badge", "logo"))
-                or any(k in cls_blob for k in ("icon", "ico", "nav", "menu", "badge"))):
+        if not (
+            any(k in low_path for k in ("icon", "ico", "svg", "nav", "menu", "tab", "badge", "logo"))
+            or any(k in cls_blob for k in ("icon", "ico", "nav", "menu", "badge"))
+        ):
             continue
         if full in seen:
             continue
@@ -885,76 +753,12 @@ def build_human_summary(payload, findings):
                 return f"Gemini ({gem_model})", txt
         except Exception:
             pass
-    return "Sade Türkçe", f"Puan: {payload['score']}/100 | Oyun: {payload['counts']['broken_games']} | Eşleşme: {payload['counts']['mismatched_games']} | Bulanık: {payload['counts']['blurry_images']} | Yazım: {payload['counts']['typo_issues']}"
-
-
-def _generate_with_magic_hour_sdk(title, prompt):
-    mh_token = os.getenv("MAGIC_HOUR_API_KEY", "").strip()
-    if not mh_token or MagicHourClient is None:
-        return ""
-    model = (os.getenv("MAGICHOUR_IMAGE_MODEL") or "z-image-turbo").strip()
-    resolution = (os.getenv("MAGICHOUR_RESOLUTION") or "640px").strip()
-    with tempfile.TemporaryDirectory() as tmpdir:
-        client = MagicHourClient(token=mh_token)
-        res = client.v1.ai_image_generator.generate(
-            image_count=1, style={"prompt": prompt, "tool": "general"}, aspect_ratio="1:1",
-            model=model, name=(title or "Asset")[:80], resolution=resolution,
-            wait_for_completion=True, download_outputs=True, download_directory=tmpdir,
-        )
-        files = []
-        for ext in ("*.png", "*.jpg", "*.jpeg", "*.webp"):
-            files.extend(glob.glob(os.path.join(tmpdir, ext)))
-        if files:
-            chosen = files[0]
-            ext = os.path.splitext(chosen)[1].lower().lstrip(".") or "png"
-            mime = "image/jpeg" if ext == "jpg" else f"image/{ext}"
-            with open(chosen, "rb") as fh:
-                return f"data:{mime};base64,{base64.b64encode(fh.read()).decode('ascii')}"
-        for attr in ("image_url", "output_url", "url"):
-            val = getattr(res, attr, None)
-            if isinstance(val, str) and val.startswith(("http://", "https://")):
-                return val
-    return ""
-
-
-def _generate_with_pollinations(prompt):
-    poll_key = (os.environ.get("POLLINATIONS_API_KEY") or os.environ.get("POLLINATIONS_KEY") or "").strip()
-    poll_model = (os.environ.get("POLLINATIONS_IMAGE_MODEL") or "flux").strip()
-    encoded = quote(prompt, safe="")
-    if poll_key:
-        try:
-            r = requests.get(f"https://gen.pollinations.ai/image/{encoded}", params={"model": poll_model, "width": 768, "height": 768, "nologo": "true"}, headers={"Authorization": f"Bearer {poll_key}", **HEADERS}, timeout=25)
-            if r.ok and "image/" in (r.headers.get("Content-Type") or "").lower() and len(r.content) > 512:
-                return f"data:{r.headers.get('Content-Type')};base64,{base64.b64encode(r.content).decode('ascii')}", f"Pollinations ({poll_model})"
-        except Exception:
-            pass
-    try:
-        r = requests.get(f"https://image.pollinations.ai/prompt/{encoded}", params={"width": 768, "height": 768, "nologo": "true"}, headers=HEADERS, timeout=25)
-        if r.ok and "image/" in (r.headers.get("Content-Type") or "").lower() and len(r.content) > 512:
-            return f"data:{r.headers.get('Content-Type')};base64,{base64.b64encode(r.content).decode('ascii')}", "Pollinations Classic"
-    except Exception:
-        pass
-    return "", ""
-
-
-def compute_diff(host, current_cards, current_broken_games):
-    project_key = re.sub(r"\d+", "", (host or "").lower()) or host
-    prev = LAST_AUDIT_SNAPSHOT.get(project_key)
-    curr_sig = {
-        "cards": {hashlib.sha1(f"{t}|{img}".encode("utf-8")).hexdigest() for t, img in current_cards},
-        "broken_games": set(current_broken_games),
-    }
-    LAST_AUDIT_SNAPSHOT[project_key] = curr_sig
-    if not prev:
-        return "İlk Tarama"
-    new_cards = len(curr_sig["cards"] - prev["cards"])
-    new_broken = len(curr_sig["broken_games"] - prev["broken_games"])
-    parts = []
-    if new_cards:
-        parts.append(f"{new_cards} kart")
-    if new_broken:
-        parts.append(f"{new_broken} oyun")
-    return " | ".join(parts) if parts else "Değişiklik Yok"
+    return (
+        "Sade Türkçe",
+        f"Puan: {payload['score']}/100 | Oyun: {payload['counts']['broken_games']} | "
+        f"Eşleşme: {payload['counts']['mismatched_games']} | Bulanık: {payload['counts']['blurry_images']} | "
+        f"Yazım: {payload['counts']['typo_issues']}",
+    )
 
 
 @app.errorhandler(ApiError)
@@ -968,6 +772,18 @@ def handle_any_error(err):
     log.error("err_id=%s %s", err_id, redact(traceback.format_exc()))
     msg = redact(str(err))[:140] if S.development else f"Beklenmeyen sunucu hatası (ref: {err_id})."
     return jsonify({"error": msg, "error_id": err_id}), 500
+
+
+@app.route("/api/health")
+def api_health():
+    pool = get_pool()
+    return jsonify({
+        "ok": True,
+        "version": MCT_VERSION,
+        "serper": pool.badge(),
+        "score_mode": S.score_mode,
+        "headless_enabled": S.headless_enabled,
+    })
 
 
 @app.route("/")
@@ -994,17 +810,13 @@ def api_creative_variant():
     body = request.get_json(silent=True) or {}
     title = (body.get("title") or "Asset").strip()
     prompt = (body.get("prompt") or "").strip()
+    aspect_hint = (body.get("aspect_hint") or "16:9").strip()
     if not prompt:
         raise ApiError("missing_prompt", "Prompt eksik.", 400)
-    try:
-        mh_img = _generate_with_magic_hour_sdk(title, prompt)
-        if mh_img:
-            return jsonify({"image_data_or_url": mh_img, "source": "Magic Hour SDK"})
-    except Exception as e:
-        log.warning("magic_hour hata: %s", redact(type(e).__name__))
-    poll_img, poll_src = _generate_with_pollinations(prompt)
-    if poll_img:
-        return jsonify({"image_data_or_url": poll_img, "source": poll_src})
+    deadline = Deadline(S.variant_timeout)
+    img, src = generate_creative_variant(title, prompt, aspect_hint=aspect_hint, deadline=deadline)
+    if img:
+        return jsonify({"image_data_or_url": img, "source": src})
     return jsonify({"note": "Görsel üretilemedi; İngilizce prompt hazır."})
 
 
@@ -1099,22 +911,24 @@ def api_inspect():
                 seen_evidence.add(key)
                 visual_evidence.append({"title": title, "category": "Ad/Görsel (×8)", "detail": "Başlık bozuk/boş", "image_url": full_img})
         if kind == "game" and full_img:
-            is_mis, mis_flag, mis_detail, mis_weight = check_title_image_mismatch(title, full_img, img_alt)
-            if is_mis:
-                issue_flag, mismatch = mis_flag, True
-                mismatch_penalty_total += mis_weight
-                review_cards.append((title, mis_detail))
+            mis = check_title_image_mismatch(title, full_img, img_alt)
+            if mis.matched:
+                issue_flag, mismatch = mis.category, True
+                mismatch_penalty_total += mis.weight
+                review_cards.append((title, mis.detail))
                 key = f"mis|{title}"
                 if key not in seen_evidence and len(visual_evidence) < 12:
                     seen_evidence.add(key)
-                    visual_evidence.append({"title": title, "category": mis_flag, "detail": mis_detail, "image_url": full_img})
+                    visual_evidence.append({"title": title, "category": mis.category, "detail": mis.detail, "image_url": full_img})
             if len(img_probes) < 24:
-                img_probes.append((title, full_img))
+                img_probes.append((title, full_img, "banner" if kind == "banner" else "card"))
         if (kind == "banner" or mismatch) and len(creative_ideas) < 8:
             mode = "vitrin_fix" if mismatch else "banner_16_9"
             creative_ideas.append({
-                "title": title, "segment": detect_segment(title, kind),
-                "issue_flag": issue_flag, "prompt": build_prompt_en(title, mode, "ultra", "16:9"),
+                "title": title,
+                "segment": detect_segment(title, kind),
+                "issue_flag": issue_flag,
+                "prompt": build_prompt_en(title, mode, "ultra", "16:9"),
             })
         if g_url and kind == "game" and len(game_targets) < game_limit:
             game_targets.append((title, provider, g_url, full_img))
@@ -1122,11 +936,11 @@ def api_inspect():
     if img_probes and deadline.can_afford(5.0):
         try:
             with ThreadPoolExecutor(max_workers=6) as ex:
-                futs = {ex.submit(probe_image_quality, u, deadline): (t, u) for t, u in img_probes}
+                futs = {ex.submit(probe_image_quality, u, deadline, kind=k): (t, u) for t, u, k in img_probes}
                 for fut in as_completed(futs, timeout=5):
                     t, u = futs[fut]
                     try:
-                        bad_img, reason = fut.result(timeout=1)
+                        bad_img, reason, _ = fut.result(timeout=1)
                         if bad_img:
                             blurry_images.append((t, reason))
                             key = f"img|{t}"
@@ -1159,7 +973,6 @@ def api_inspect():
             pass
 
     host = urlparse(page.url).netloc
-    diff_summary = compute_diff(host, [(r[0], r[3]) for r in card_records], [g for g, _, _ in broken_games])
     sms_short, sms_detail = check_sms(soup, page.text or "", page.url, sms_ep, deadline=deadline)
 
     pool = get_pool()
@@ -1174,14 +987,19 @@ def api_inspect():
         except Exception:
             serper_status = pool.badge()
 
-    weighted_penalty = (
-        len(broken_games) * 12
-        + mismatch_penalty_total
-        + len(blurry_images) * 7
-        + len(typo_issues) * 4
-        + len(real_broken_links) * 6
+    score = calculate_score(
+        broken_games_count=len(broken_games),
+        mismatch_penalty_total=mismatch_penalty_total,
+        blurry_images_count=len(blurry_images),
+        typo_issues_count=len(typo_issues),
+        broken_links_count=len(real_broken_links),
     )
-    score = max(0, 100 - min(96, weighted_penalty))
+    diff_summary, diff_meta = compute_diff(
+        host,
+        [(r[0], r[3]) for r in card_records],
+        [g for g, _, _ in broken_games],
+        score=score,
+    )
 
     findings = []
     if broken_games:
@@ -1224,33 +1042,53 @@ def api_inspect():
     findings.append({"level": "info", "tag": "SMS", "title": f"SMS: {sms_short}", "detail": sms_detail, "action": "Test numarasıyla doğrula."})
 
     counts = {
-        "real_broken_links": len(real_broken_links), "spa_buttons": len(spa_buttons),
-        "mismatched_games": len(review_cards), "blurry_images": len(blurry_images),
-        "broken_games": len(broken_games), "typo_issues": len(typo_issues),
+        "real_broken_links": len(real_broken_links),
+        "spa_buttons": len(spa_buttons),
+        "mismatched_games": len(review_cards),
+        "blurry_images": len(blurry_images),
+        "broken_games": len(broken_games),
+        "typo_issues": len(typo_issues),
     }
-    tsv_rows = ["Önem\tAlan\tBaşlık\tDetay\tPrompt"]
-    for g, p, r in broken_games[:25]:
-        tsv_rows.append(f"Kritik (×12)\tOyun Açılış\t{g}\t{r} ({p})\tSağlayıcı/iframe kontrol et")
-    for g, d in review_cards[:25]:
-        tsv_rows.append(f"Yüksek (×8)\tAd/Görsel\t{g}\t{d}\tBaşlık ve görsel versiyonunu eşitle")
-    for g, r in blurry_images[:25]:
-        tsv_rows.append(f"Yüksek (×7)\tGörsel Kalite\t{g}\t{r}\t{build_prompt_en(g, 'vitrin_fix', 'ultra', '1:1')}")
-    for t, fix in typo_issues[:30]:
-        tsv_rows.append(f"Yüksek (×4)\tYazım\t{t}\t{fix}\tİmla ve karakter düzeltmesi yap")
-    for lbl, det in real_broken_links[:25]:
-        tsv_rows.append(f"Yüksek\tLink/Buton\t{lbl}\t{det}\tYönlendirmeyi düzelt")
-    for ic in icons:
-        tsv_rows.append(f"İkon\t{ic['source_type']}\t{ic['name']}\tEN Prompt\t{ic['icon_prompt']}")
-    for ad in creative_ideas:
-        tsv_rows.append(f"Revize\t{ad['segment']}\t{ad['title']}\t{ad['issue_flag'] or 'OK'}\t{ad['prompt']}")
+    tsv_text = build_tsv(
+        broken_games=broken_games,
+        review_cards=review_cards,
+        blurry_images=blurry_images,
+        typo_issues=typo_issues,
+        real_broken_links=real_broken_links,
+        icons=icons,
+        creative_ideas=creative_ideas,
+        prompt_builder=build_prompt_en,
+    )
+    manager_note = build_manager_note(
+        host=host,
+        score=score,
+        broken_games_count=len(broken_games),
+        mismatched_count=len(review_cards),
+        blurry_count=len(blurry_images),
+        typo_count=len(typo_issues),
+        sms_short=sms_short,
+        diff_summary=diff_summary,
+    )
 
     payload = {
-        "url": page.url, "score": score, "counts": counts, "icons": icons,
-        "visual_evidence": visual_evidence, "serper_status": serper_status,
-        "diff_summary": diff_summary, "findings": findings, "creative_ideas": creative_ideas,
-        "headline": f"{host} — Puan: {score}/100 | Oyun (×12): {len(broken_games)} | Eşleşme (×8): {len(review_cards)} | Bulanık (×7): {len(blurry_images)} | Yazım (×4): {len(typo_issues)}",
-        "manager_note": f"{host} | Puan {score}/100 | Oyun {len(broken_games)} | Eşleşme {len(review_cards)} | Bulanık {len(blurry_images)} | Yazım {len(typo_issues)} | SMS {sms_short}",
-        "tsv": "\n".join(tsv_rows), "elapsed_sec": round(deadline.elapsed(), 2),
+        "url": page.url,
+        "score": score,
+        "counts": counts,
+        "icons": icons,
+        "visual_evidence": visual_evidence,
+        "serper_status": serper_status,
+        "diff_summary": diff_summary,
+        "diff_meta": diff_meta,
+        "findings": findings,
+        "creative_ideas": creative_ideas,
+        "headline": (
+            f"{host} — Puan: {score}/100 | Oyun (×12): {len(broken_games)} | "
+            f"Eşleşme (×8): {len(review_cards)} | Bulanık (×7): {len(blurry_images)} | "
+            f"Yazım (×4): {len(typo_issues)}"
+        ),
+        "manager_note": manager_note,
+        "tsv": tsv_text,
+        "elapsed_sec": round(deadline.elapsed(), 2),
     }
     ai_mode, ai_summary = build_human_summary(payload, findings)
     payload["ai_mode"], payload["ai_summary"] = ai_mode, ai_summary
