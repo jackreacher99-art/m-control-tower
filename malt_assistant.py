@@ -1323,14 +1323,33 @@ textarea{width:100%;resize:none;border:0;outline:0;background:none;color:var(--i
 const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 if(location.search.includes('embed=1'))document.body.classList.add('embed');
 let sid=localStorage.getItem('malt_sid');if(!sid||!/^[a-f0-9]{32}$/.test(sid)){sid=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');localStorage.setItem('malt_sid',sid)}
-const S={conv:null,msgs:[],busy:false,job:null,stop:false,live:null,files:[],images:[]};
+const S={conv:null,msgs:[],busy:false,job:null,stop:false,live:null,files:[],images:[],typeTimer:null};
+function clearTypeTimer(){if(S.typeTimer){clearTimeout(S.typeTimer);S.typeTimer=null}}
+function animateReply(fullText){return new Promise(resolve=>{
+ clearTypeTimer();
+ const text=String(fullText||'');
+ if(!text||!S.live){resolve(text);return}
+ const step=text.length>1600?28:(text.length>600?16:7);
+ let idx=0;
+ function tick(){
+  if(!S.live){resolve(text.slice(0,idx));return}
+  if(S.stop){resolve(text.slice(0,Math.max(idx,1)));return}
+  idx=Math.min(text.length,idx+step);
+  S.live.typingText=text.slice(0,idx);
+  S.live.stage=idx<text.length?'Yazıyor...':'';
+  render();
+  if(idx>=text.length){S.typeTimer=null;resolve(text);return}
+  S.typeTimer=setTimeout(tick,16);
+ }
+ tick();
+})}
 function cleanTok(v){const t=String(v||'').replace(/[^\x20-\x7E]/g,'').trim();return t}
 async function api(path,body,method){const h={'X-Session':sid};if(body)h['Content-Type']='application/json';const rawTok=sessionStorage.getItem('malt_tok')||'';const t=cleanTok(rawTok);if(t!==rawTok){if(t)sessionStorage.setItem('malt_tok',t);else sessionStorage.removeItem('malt_tok')}if(t)h['X-API-Token']=t;
  let r=await fetch(path,{method:method||(body?'POST':'GET'),headers:h,body:body?JSON.stringify(body):undefined});
  if(r.status===401){const n=prompt('Erişim anahtarı (MALT_AI_TOKEN):');const cn=cleanTok(n);if(cn){sessionStorage.setItem('malt_tok',cn);h['X-API-Token']=cn;r=await fetch(path,{method:method||(body?'POST':'GET'),headers:h,body:body?JSON.stringify(body):undefined})}else if(n!==null){sessionStorage.removeItem('malt_tok')}}
  let j={};try{j=await r.json()}catch(_){}j._status=r.status;return j}
 function inl(t){return t
- .replace(/!\[([^\]]*)\]\(((?:https?:\/\/|\/assistant\/)[^)\s]+)\)/g,'<img src="$2" alt="$1">')
+ .replace(/!\[([^\]]*)\]\(((?:https?:\/\/|\/assistant\/|data:image\/(?:png|jpeg|jpg|webp);base64,)[^)\s]+)\)/g,'<img src="$2" alt="$1">')
  .replace(/`([^`\n]+)`/g,'<code>$1</code>')
  .replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>')
  .replace(/(^|[^*\w])\*([^*\n]+)\*/g,'$1<i>$2</i>')
@@ -1355,7 +1374,7 @@ $('#fl').onchange=async e=>{const list=[...(e.target.files||[])];for(const f of 
  e.target.value='';renderAtt()};
 function render(){const w=$('#w');let h=S.msgs.map(m=>m.role==='user'?'<div class="msg user"><div class="b">'+md(m.content)+'</div></div>':'<div class="msg ai"><div class="b">'+md(m.content)+'</div></div>').join('');
  if(!S.msgs.length&&!S.live)h='<div style="text-align:center;margin-top:10vh"><div class="mk" style="margin:auto;width:54px;height:54px;font-size:1.6rem">M</div><h2>Merhaba, ben Malt AI</h2><p class="hint" style="font-size:.9rem">Görsel ekleyip iyileştirme isteyebilir veya bir site analiz ettirebilirsiniz.</p></div>';
- if(S.live){const L=S.live;h+='<div class="msg ai"><div class="b"><div class="steps">'+L.steps.map(s=>'<div class="st '+s.cls+'">'+esc(s.text)+'</div>').join('')+'</div>'+L.confirms.map(c=>'<div class="cf"><b>Onay gerekiyor:</b> '+esc(c.tool)+'<pre>'+esc(JSON.stringify(c.args,null,1))+'</pre><div class="row"><button class="btn" data-ok="'+c.id+'">Onayla</button><button class="btn g" data-no="'+c.id+'">Reddet</button></div></div>').join('')+'<div class="live">● '+esc(L.stage)+'</div>'+(L.err?'<p style="color:#fca5a5">⚠ '+esc(L.err)+'</p>':'')+'</div></div>'}
+ if(S.live){const L=S.live;h+='<div class="msg ai"><div class="b"><div class="steps">'+L.steps.map(s=>'<div class="st '+s.cls+'">'+esc(s.text)+'</div>').join('')+'</div>'+L.confirms.map(c=>'<div class="cf"><b>Onay gerekiyor:</b> '+esc(c.tool)+'<pre>'+esc(JSON.stringify(c.args,null,1))+'</pre><div class="row"><button class="btn" data-ok="'+c.id+'">Onayla</button><button class="btn g" data-no="'+c.id+'">Reddet</button></div></div>').join('')+(L.typingText?md(L.typingText):'')+(L.stage?'<div class="live">● '+esc(L.stage)+'</div>':'')+(L.err?'<p style="color:#fca5a5">⚠ '+esc(L.err)+'</p>':'')+'</div></div>'}
  w.innerHTML=h;const el=$('#msgs');if(S.stick!==false)el.scrollTop=el.scrollHeight}
 $('#msgs').onscroll=e=>{const m=e.target;S.stick=m.scrollHeight-m.scrollTop-m.clientHeight<80};
 async function convs(){const r=await api('/api/assistant/conversations');$('#list').innerHTML=(r.items||[]).map(c=>'<div class="ci'+(c.id===S.conv?' on':'')+'" data-id="'+c.id+'"><span>'+esc(c.title)+'</span><b data-d="'+c.id+'">x</b></div>').join('')}
@@ -1379,11 +1398,11 @@ async function send(){if(S.busy){S.stop=true;if(S.live){S.live.stage='Durduruluy
    else if(e.type==='tool_start'){S.live.steps.push({id:e.name,text:'Çalışıyor: '+e.name+(e.args&&(e.args.url||e.args.sorgu||e.args.gorsel_url||e.args.gorsel_kaynak)?' -> '+(e.args.url||e.args.sorgu||e.args.gorsel_url||e.args.gorsel_kaynak):''),cls:'run'});S.live.stage='Araç çalışıyor: '+e.name}
    else if(e.type==='tool_end'){const s=[...S.live.steps].reverse().find(x=>x.id===e.name&&x.cls==='run');if(s){s.cls=e.hata?'err':'ok';s.text=(e.hata?'Hata: ':'Tamamlandı: ')+e.name+' ('+e.sure+' sn)'+(e.hata?' - '+e.hata:'')}}
    else if(e.type==='confirm'){S.live.confirms.push(e);S.live.stage='Onayınız bekleniyor...'}
-   else if(e.type==='final'){S.msgs.push({role:'assistant',content:e.text});S.live.stage='';done=true}
+   else if(e.type==='final'){const shown=await animateReply(e.text);S.msgs.push({role:'assistant',content:shown});if(S.live)S.live.typingText='';done=true}
    else if(e.type==='error'){S.live.err=e.mesaj;S.live.stage='';done=true}}
   render();if(p.status==='done'||p.status==='error'){if(p.status==='error'&&!S.live.err)S.live.err='İşlem başarısız.';done=true}}
  fin()}
-function fin(){S.busy=false;const had=S.live&&S.live.err;S.live=had?S.live:null;$('#go').textContent='↑';$('#go').classList.remove('stop');render();convs();if(had){setTimeout(()=>{S.live=null;render()},6000)}}
+function fin(){clearTypeTimer();S.busy=false;const had=S.live&&S.live.err;S.live=had?S.live:null;$('#go').textContent='↑';$('#go').classList.remove('stop');render();convs();if(had){setTimeout(()=>{S.live=null;render()},6000)}}
 $('#w').onclick=async e=>{const ok=e.target.dataset.ok,no=e.target.dataset.no;if(ok||no){const id=ok||no;await api('/api/assistant/confirm',{id,approve:!!ok});S.live.confirms=S.live.confirms.filter(c=>c.id!==id);S.live.stage='Devam ediliyor...';render()}};
 $('#go').onclick=send;$('#nw').onclick=newConv;$('#in').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}};$('#in').oninput=e=>{e.target.style.height='auto';e.target.style.height=Math.min(160,e.target.scrollHeight)+'px'};
 $('#list').onclick=async e=>{const d=e.target.dataset.d;if(d){e.stopPropagation();if(confirm('Bu sohbet silinsin mi?')){await api('/api/assistant/conversation/'+d,null,'DELETE');if(S.conv===d)newConv();else convs()}return}const c=e.target.closest('.ci');if(c)openConv(c.dataset.id)};
