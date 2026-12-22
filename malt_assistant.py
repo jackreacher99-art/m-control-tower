@@ -1120,9 +1120,10 @@ const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"'
 if(location.search.includes('embed=1'))document.body.classList.add('embed');
 let sid=localStorage.getItem('malt_sid');if(!sid||!/^[a-f0-9]{32}$/.test(sid)){sid=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');localStorage.setItem('malt_sid',sid)}
 const S={conv:null,msgs:[],busy:false,job:null,stop:false,live:null};
-async function api(path,body,method){const h={'X-Session':sid};if(body)h['Content-Type']='application/json';const t=sessionStorage.getItem('malt_tok');if(t)h['X-API-Token']=t;
+function cleanTok(v){const t=String(v||'').replace(/[^\x20-\x7E]/g,'').trim();return t}
+async function api(path,body,method){const h={'X-Session':sid};if(body)h['Content-Type']='application/json';const rawTok=sessionStorage.getItem('malt_tok')||'';const t=cleanTok(rawTok);if(t!==rawTok){if(t)sessionStorage.setItem('malt_tok',t);else sessionStorage.removeItem('malt_tok')}if(t)h['X-API-Token']=t;
  let r=await fetch(path,{method:method||(body?'POST':'GET'),headers:h,body:body?JSON.stringify(body):undefined});
- if(r.status===401){const n=prompt('Erişim anahtarı (MALT_AI_TOKEN):');if(n){sessionStorage.setItem('malt_tok',n);h['X-API-Token']=n;r=await fetch(path,{method:method||(body?'POST':'GET'),headers:h,body:body?JSON.stringify(body):undefined})}}
+ if(r.status===401){const n=prompt('Erişim anahtarı (MALT_AI_TOKEN):');const cn=cleanTok(n);if(cn){sessionStorage.setItem('malt_tok',cn);h['X-API-Token']=cn;r=await fetch(path,{method:method||(body?'POST':'GET'),headers:h,body:body?JSON.stringify(body):undefined})}else if(n!==null){sessionStorage.removeItem('malt_tok')}}
  let j={};try{j=await r.json()}catch(_){}j._status=r.status;return j}
 function inl(t){return t.replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>').replace(/(^|[^*\w])\*([^*\n]+)\*/g,'$1<i>$2</i>').replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')}
 function md(src){const codes=[];src=String(src).replace(/```([\w+#-]*)\n([\s\S]*?)(```|$)/g,(m,l,c)=>{codes.push(c.replace(/\n$/,''));return '\u0001'+(codes.length-1)+'\u0001'});const L=esc(src).split('\n');let o='',i=0,m;
@@ -1141,13 +1142,13 @@ $('#msgs').onscroll=e=>{const m=e.target;S.stick=m.scrollHeight-m.scrollTop-m.cl
 async function convs(){const r=await api('/api/assistant/conversations');$('#list').innerHTML=(r.items||[]).map(c=>'<div class="ci'+(c.id===S.conv?' on':'')+'" data-id="'+c.id+'"><span>'+esc(c.title)+'</span><b data-d="'+c.id+'">x</b></div>').join('')}
 async function openConv(id){const r=await api('/api/assistant/conversation/'+id);if(r._status===200){S.conv=id;S.msgs=r.messages;S.live=null;render();convs()}}
 function newConv(){S.conv=null;S.msgs=[];S.live=null;render();convs()}
-async function send(){if(S.busy){S.stop=true;await api('/api/assistant/stop',{job_id:S.job});return}
+async function send(){if(S.busy){S.stop=true;if(S.live){S.live.stage='Durduruluyor...';render()}try{await api('/api/assistant/stop',{job_id:S.job})}catch(_){}fin();return}
  const text=$('#in').value.trim();if(!text)return;$('#in').value='';$('#in').style.height='auto';S.msgs.push({role:'user',content:text});S.busy=true;S.stop=false;S.stick=true;
  S.live={steps:[],confirms:[],stage:'Başlıyor...',err:''};$('#go').textContent='■';$('#go').classList.add('stop');render();
  const r=await api('/api/assistant/chat',{message:text,conv_id:S.conv});
  if(r._status!==200){S.live.err=r.error||'Hata';S.live.stage='';fin();return}
  S.conv=r.conv_id;S.job=r.job_id;let after=0,done=false;
- while(!done){await new Promise(z=>setTimeout(z,900));const p=await api('/api/assistant/job/'+S.job+'?after='+after);if(p._status!==200){S.live.err=p.error||'Bağlantı hatası';break}
+ while(!done&&!S.stop){await new Promise(z=>setTimeout(z,900));if(S.stop)break;const p=await api('/api/assistant/job/'+S.job+'?after='+after);if(p._status!==200){S.live.err=p.error||'Bağlantı hatası';break}
   for(const e of p.events){after=e.id;
    if(e.type==='llm')S.live.stage='Model düşünüyor (adım '+e.step+')...';
    else if(e.type==='tool_start'){S.live.steps.push({id:e.name,text:'Çalışıyor: '+e.name+(e.args&&(e.args.url||e.args.sorgu||e.args.gorsel_url)?' -> '+(e.args.url||e.args.sorgu||e.args.gorsel_url):''),cls:'run'});S.live.stage='Araç çalışıyor: '+e.name}
