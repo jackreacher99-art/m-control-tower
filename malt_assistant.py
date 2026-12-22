@@ -250,8 +250,11 @@ def llm_config(prefix="MALT_AI"):
     pre = PRESETS.get(prov, dict(style="openai", base="", model=""))
     key = key or {"gemini": env("GEMINI_API_KEY"), "anthropic": env("ANTHROPIC_API_KEY"), "openai": env("OPENAI_API_KEY")}.get(prov, "")
     model = env(f"{prefix}_MODEL") or (env("GEMINI_MODEL") if prov == "gemini" else "") or pre["model"]
-    if prov == "gemini" and model.startswith("models/"):
-        model = model.removeprefix("models/")
+    if prov == "gemini":
+        if model.startswith("models/"):
+            model = model.removeprefix("models/")
+        if model == "gemini-2.5-flash":
+            model = "gemini-3.5-flash-lite"
     base = env(f"{prefix}_BASE_URL") or pre["base"]
     if not base or not model:
         return None
@@ -377,7 +380,6 @@ def chat(messages, system, tools=None, deadline=None):
                 if not e.retryable:
                     break
                 _sleep(max(getattr(e, "retry_after", 0.0), 0.8 * (2 ** attempt)))
-        # birincil tükenirse yedeğe geç
     raise last or LLMError("LLM yapılandırılmamış (GEMINI_API_KEY veya MALT_AI_PROVIDER/MALT_AI_API_KEY tanımlayın).", False)
 
 
@@ -1201,3 +1203,9 @@ def register_assistant(app, serper=None, after_request_widget=True):
         cutoff = time.time() - 14 * 86400
         x("DELETE FROM event WHERE ts<?", (cutoff,))
     log.info("Malt AI asistanı kaydedildi (/assistant). Kilitli: %s", not token_value() and env("MALT_AI_ALLOW_ANON") != "1")
+```[cite: 2]
+
+### Yükleme Adımları
+* GitHub'daki `malt_assistant.py` dosyasının içeriğini bu kodla değiştirip **Commit changes** yap.
+* Render'da **Manual Deploy → Deploy latest commit** çalıştır.
+* Loglarda `Malt AI asistanı kaydedildi (/assistant)` göründükten sonra `/assistant` sayfasını `Ctrl + Shift + R` ile yenileyip `selam` yazarak test et.
