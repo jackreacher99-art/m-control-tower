@@ -131,9 +131,9 @@ def safe_url(url, scan=False):
     if not host_public(p.hostname):
         raise ToolError("Özel/yerel ağ adresleri taranamaz.")
     if scan:
-        allowed = [h.lower() for h in env("MALT_AI_SCAN_HOSTS").split(",") if h.strip()]
+        allowed = [re.sub(r"^https?://", "", h.strip().lower()).split("/")[0].removeprefix("www.") for h in env("MALT_AI_SCAN_HOSTS").split(",") if h.strip()]
         h = p.hostname.lower().removeprefix("www.")
-        if allowed and not any(h == a.strip().removeprefix("www.") or h.endswith("." + a.strip().removeprefix("www.")) for a in allowed):
+        if allowed and not any(h == a or h.endswith("." + a) for a in allowed):
             raise ToolError(f"Bu alan adı tarama izin listesinde değil (MALT_AI_SCAN_HOSTS). İzinli: {', '.join(allowed)}")
     return url
 
@@ -264,8 +264,13 @@ def _to_openai(msgs):
     for m in msgs:
         r = m["role"]
         if r == "assistant" and m.get("tool_calls"):
-            out.append({"role": "assistant", "content": m.get("content") or None, "tool_calls": [
-                {"id": t["id"], "type": "function", "function": {"name": t["name"], "arguments": json.dumps(t["args"], ensure_ascii=False)}} for t in m["tool_calls"]]})
+            tcs = []
+            for t in m["tool_calls"]:
+                item = {"id": t["id"], "type": "function", "function": {"name": t["name"], "arguments": json.dumps(t["args"], ensure_ascii=False)}}
+                if t.get("extra_content"):
+                    item["extra_content"] = t["extra_content"]
+                tcs.append(item)
+            out.append({"role": "assistant", "content": m.get("content") or None, "tool_calls": tcs})
         elif r == "tool":
             out.append({"role": "tool", "tool_call_id": m["id"], "content": m["content"]})
         elif r == "user" and isinstance(m["content"], list):
@@ -352,7 +357,10 @@ def chat_once(cfg, messages, system, tools=None, timeout=60):
             args = json.loads(fn.get("arguments") or "{}")
         except ValueError:
             args = {}
-        calls.append(dict(id=tc.get("id") or f"call_{i}_{new_id(4)}", name=fn.get("name", ""), args=args if isinstance(args, dict) else {}))
+        extra = tc.get("extra_content")
+        if not extra and tc.get("thought_signature"):
+            extra = {"google": {"thought_signature": tc["thought_signature"]}}
+        calls.append(dict(id=tc.get("id") or f"call_{i}_{new_id(4)}", name=fn.get("name", ""), args=args if isinstance(args, dict) else {}, extra_content=extra))
     u = d.get("usage") or {}
     return dict(text=(msg.get("content") or "").strip(), tool_calls=calls, tokens=int(u.get("total_tokens", 0)))
 
