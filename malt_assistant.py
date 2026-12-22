@@ -233,7 +233,7 @@ class LLMError(Exception):
 
 
 PRESETS = {
-    "gemini": dict(style="openai", base="https://generativelanguage.googleapis.com/v1beta/openai", model="gemini-2.5-flash"),
+    "gemini": dict(style="openai", base="https://generativelanguage.googleapis.com/v1beta/openai", model="gemini-3.5-flash-lite"),
     "openai": dict(style="openai", base="https://api.openai.com/v1", model="gpt-4o-mini"),
     "anthropic": dict(style="anthropic", base="https://api.anthropic.com", model="claude-sonnet-5-5"),
 }
@@ -250,6 +250,8 @@ def llm_config(prefix="MALT_AI"):
     pre = PRESETS.get(prov, dict(style="openai", base="", model=""))
     key = key or {"gemini": env("GEMINI_API_KEY"), "anthropic": env("ANTHROPIC_API_KEY"), "openai": env("OPENAI_API_KEY")}.get(prov, "")
     model = env(f"{prefix}_MODEL") or (env("GEMINI_MODEL") if prov == "gemini" else "") or pre["model"]
+    if prov == "gemini" and model.startswith("models/"):
+        model = model.removeprefix("models/")
     base = env(f"{prefix}_BASE_URL") or pre["base"]
     if not base or not model:
         return None
