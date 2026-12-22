@@ -582,7 +582,9 @@ def tool_gorsel_iyilestir(ctx, a):
         }, 95)
         if code != 200:
             raise ToolError(f"AI varyant üretilemedi (HTTP {code}): {redact(d.get('error', 'bilinmeyen hata'))[:180]}")
-        out_url = d.get("image_url") or d.get("url") or d.get("result_url") or ""
+        out_url = d.get("image_url") or d.get("url") or d.get("result_url") or d.get("output") or d.get("b64_json") or d.get("data") or ""
+        if isinstance(out_url, str) and not out_url.startswith(("http://", "https://", "data:image/")) and len(out_url) > 200:
+            out_url = "data:image/png;base64," + out_url
         if out_url.startswith("data:image/"):
             header, b64_part = out_url.split(",", 1)
             ext = "jpg" if "jpeg" in header or "jpg" in header else ("webp" if "webp" in header else "png")
@@ -639,7 +641,7 @@ def tool_gorsel_iyilestir(ctx, a):
         yeni_boyut=f"{out_im.size[0]}x{out_im.size[1]}",
         onizleme_url=view_url,
         indirme_url=dl_url,
-        not_="Görsel yerel olarak büyütüldü, kontrast/renk ve keskinlik iyileştirildi. Kullanıcıya indirme bağlantısını paylaş."
+        not_="Görsel yerel Pillow işleme ile büyütüldü ve kontrast/renk/keskinlik iyileştirildi. Kullanıcıya indirme bağlantısını paylaş."
     )
 
 
@@ -854,7 +856,7 @@ PLATFORM ANALİZ RAPORU (site_tara/tarayici_testi sonrası; alanları araç çı
 ANALİZ RAPORU - Sayfa | Bileşen | Hata kategorisi | Seviye (CRITICAL/HIGH/MEDIUM/LOW/REVIEW REQUIRED) | Güven (yalnızca ölçüldüyse) | Problem | Kanıt | Muhtemel neden | Önerilen çözüm | Test durumu | Doğrulama sonucu.
 Önce 3-5 cümlelik özet ver (puan, en kritik bulgular, önceki taramaya göre değişim, kapsam sınırlamaları), sonra bulguları önem sırasına göre listele.
 
-ARAÇ KULLANIMI: Gerektiğinde araç çağır, sonucu doğrula, sonra kullanıcıya gerçek sonucu bildir. Aynı aracı aynı parametrelerle tekrar çağırma. Bir araç hata verirse nedenini kullanıcıya açıkla ve alternatif öner."""
+ARAÇ KULLANIMI: Gerektiğinde araç çağır, sonucu doğrula, sonra kullanıcıya gerçek sonucu bildir. Aynı aracı aynı parametrelerle tekrar çağırma. Bir araç hata verirse nedenini kullanıcıya açıkla ve alternatif öner. Araç çağrısı yapmadan veya araç çıktısında açıkça geçmeyen hiçbir model, motor veya harici servis adı (Sana, Midjourney, DALL-E, Stable Diffusion vb.) uydurma; `mod="pillow"` çalıştığında bunu yalnızca yerel Pillow iyileştirmesi olarak raporla."""
 
 
 def build_system(ctx, sid):
