@@ -65,7 +65,7 @@ def token_value():
 
 
 def allow_private():
-    return env("MALT_AI_ALLOW_PRIVATE") == "1"            # YALNIZCA testler için
+    return env("MALT_AI_ALLOW_PRIVATE") == "1"
 
 
 _SECRET = re.compile(r"(?i)(x-api-key|api[_-]?key|authorization|bearer|token|key=)([\"'\s:=]*)([A-Za-z0-9._\-]{8,})")
@@ -87,7 +87,6 @@ INJ = re.compile(
 
 
 def sanitize(text):
-    """Güvenilmeyen içerikteki yapay zekâya yönelik talimat benzeri metni etkisizleştirir. -> (temiz, bulunan_sayısı)"""
     n = len(INJ.findall(text or ""))
     return INJ.sub("[ENGELLENDİ: yapay zekâya yönelik talimat benzeri metin]", text or ""), n
 
@@ -113,7 +112,6 @@ def host_public(host):
 
 
 def safe_url(url, scan=False):
-    """SSRF koruması. scan=True ise MALT_AI_SCAN_HOSTS izin listesi de uygulanır."""
     url = (url or "").strip()
     if url and "://" not in url:
         url = "https://" + url
@@ -139,7 +137,6 @@ def safe_url(url, scan=False):
 
 
 def safe_get(url, *, timeout=10, max_bytes=2_000_000, method="GET", scan=False):
-    """Her yönlendirme adımında SSRF kontrolü yapan, boyut sınırlı GET/HEAD."""
     chain, cur = [], url
     for _ in range(6):
         cur = safe_url(cur, scan=scan)
@@ -225,7 +222,7 @@ def emit(job, typ, **data):
     x("INSERT INTO event(job,ts,type,data) VALUES(?,?,?,?)", (job, time.time(), typ, json.dumps(data, ensure_ascii=False)))
 
 
-# ======================================================================================= LLM adaptörü (OpenAI uyumlu + Anthropic)
+# ======================================================================================= LLM adaptörü
 class LLMError(Exception):
     def __init__(self, msg, retryable=False):
         super().__init__(msg)
@@ -240,7 +237,6 @@ PRESETS = {
 
 
 def llm_config(prefix="MALT_AI"):
-    """Birincil (MALT_AI_*) ve yedek (MALT_AI_FB_*) model yapılandırması."""
     prov = env(f"{prefix}_PROVIDER").lower()
     key = env(f"{prefix}_API_KEY")
     if not prov and prefix == "MALT_AI":
@@ -326,7 +322,6 @@ _sleep = time.sleep
 
 
 def chat_once(cfg, messages, system, tools=None, timeout=60):
-    """Tek bir model çağrısı (akışsız). -> dict(text, tool_calls, tokens)"""
     if cfg["style"] == "anthropic":
         body = {"model": cfg["model"], "max_tokens": env_num("MALT_AI_MAX_TOKENS", 4096), "system": system, "messages": _to_anthropic(messages)}
         if tools:
@@ -361,7 +356,6 @@ def chat_once(cfg, messages, system, tools=None, timeout=60):
 
 
 def chat(messages, system, tools=None, deadline=None):
-    """Yeniden deneme + backoff + (varsa) yedek model. LLMError fırlatır."""
     last = None
     for label, cfg in (("birincil", llm_config("MALT_AI")), ("yedek", llm_config("MALT_AI_FB"))):
         if not cfg:
@@ -385,7 +379,6 @@ def chat(messages, system, tools=None, deadline=None):
 
 # ======================================================================================= araçlar
 class Ctx:
-    """Bir iş (job) boyunca araçlara verilen bağlam."""
     def __init__(self, app, sid, job, serper=None):
         self.app, self.sid, self.job, self.serper = app, sid, job, serper
 
@@ -545,7 +538,6 @@ def playwright_ok():
 
 
 def tool_tarayici_testi(ctx, a):
-    """Gerçek tarayıcı: konsol/JS hataları, başarısız istekler, yüklenmeyen görseller, mobil taşma, güvenli butonlara tıklama (formlara/para işlemlerine dokunmaz)."""
     url = safe_url(a.get("url", ""), scan=True)
     if not playwright_ok():
         raise ToolError("Playwright kurulu değil: gerçek tarayıcı testi yapılamıyor (pip install playwright && playwright install chromium).")
@@ -737,7 +729,7 @@ def build_system(ctx, sid):
         sp += "\n\nKURULU OLMAYAN ARAÇLAR (kullanamazsın, kullanıyormuş gibi davranma):\n" + "\n".join(unavailable)
     sp += f"\n\nBugünün tarihi: {time.strftime('%d.%m.%Y %H:%M')}."
     custom = os.path.join(data_dir(), "malt_ai_prompt.md")
-    if os.path.exists(custom):                       # tam yönerge metnini eklemek isterseniz bu dosyaya yapıştırın
+    if os.path.exists(custom):
         try:
             sp += "\n\nEK KULLANICI YÖNERGESİ (yukarıdaki dürüstlük ve güvenlik kuralları önceliklidir):\n" + open(custom, encoding="utf-8").read()[:12000]
         except OSError:
@@ -816,7 +808,7 @@ def run_job(app, serper, job, sid, conv, text, files):
             raise LLMError("Günlük kullanım sınırına ulaşıldı.", False)
         hist = q("SELECT role,content FROM msg WHERE conv=? ORDER BY id DESC LIMIT 20", (conv,))[::-1]
         msgs, total = [], 0
-        for r, c in reversed(hist[:-1] if hist and hist[-1][0] == "user" else hist):    # son kullanıcı mesajı aşağıda ayrıca eklenir
+        for r, c in reversed(hist[:-1] if hist and hist[-1][0] == "user" else hist):
             total += len(c)
             if total > 14000:
                 break
@@ -880,7 +872,6 @@ SID_RX = re.compile(r"^[a-f0-9]{16,40}$")
 
 
 def guard(app_obj=None):
-    """Kimlik doğrulama + oran sınırı. Hata varsa (Response) döner."""
     tok = token_value()
     if not tok and env("MALT_AI_ALLOW_ANON") != "1":
         return jsonify(error="Asistan kilitli: Render'da MALT_AI_TOKEN ortam değişkenini tanımlayın.", code="token_required"), 503
@@ -1203,9 +1194,3 @@ def register_assistant(app, serper=None, after_request_widget=True):
         cutoff = time.time() - 14 * 86400
         x("DELETE FROM event WHERE ts<?", (cutoff,))
     log.info("Malt AI asistanı kaydedildi (/assistant). Kilitli: %s", not token_value() and env("MALT_AI_ALLOW_ANON") != "1")
-```[cite: 2]
-
-### Yükleme Adımları
-* GitHub'daki `malt_assistant.py` dosyasının içeriğini bu kodla değiştirip **Commit changes** yap.
-* Render'da **Manual Deploy → Deploy latest commit** çalıştır.
-* Loglarda `Malt AI asistanı kaydedildi (/assistant)` göründükten sonra `/assistant` sayfasını `Ctrl + Shift + R` ile yenileyip `selam` yazarak test et.
