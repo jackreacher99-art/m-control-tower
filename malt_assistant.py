@@ -1382,18 +1382,14 @@ $('#fl').onchange=async e=>{const list=[...(e.target.files||[])];for(const f of 
  if(f.type.startsWith('image/')){if(S.images.length>=3)continue;const dataUrl=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.readAsDataURL(f)});S.images.push({name:f.name,media_type:f.type,b64:dataUrl,preview:dataUrl})}
  else{if(S.files.length>=3)continue;const txt=await f.text();S.files.push({name:f.name,text:txt.slice(0,40000)})}}
  e.target.value='';renderAtt()};
-function render(){const w=$('#w');$('#exp').style.display=S.conv&&S.msgs.length?'inline-block':'none';
- let h=S.msgs.map(m=>m.role==='user'?'<div class="msg user"><div class="b">'+md(m.content)+'</div></div>':'<div class="msg ai"><div class="b">'+md(m.content)+'</div></div>').join('');
+function render(){const w=$('#w');let h=S.msgs.map(m=>m.role==='user'?'<div class="msg user"><div class="b">'+md(m.content)+'</div></div>':'<div class="msg ai"><div class="b">'+md(m.content)+'</div></div>').join('');
  if(!S.msgs.length&&!S.live)h='<div style="text-align:center;margin-top:10vh"><div class="mk" style="margin:auto;width:54px;height:54px;font-size:1.6rem">M</div><h2>Merhaba, ben Malt AI</h2><p class="hint" style="font-size:.9rem">Görsel ekleyip iyileştirme isteyebilir veya bir site analiz ettirebilirsiniz.</p></div>';
- if(S.live){const L=S.live;h+='<div class="msg ai"><div class="b"><div class="steps">'+L.steps.map(s=>'<div class="st '+s.cls+'">'+esc(s.text)+'</div>').join('')+'</div>'+L.confirms.map(c=>'<div class="cf"><b>Onay gerekiyor:</b> '+esc(c.tool)+'<pre>'+esc(JSON.stringify(c.args,null,1))+'</pre><div class="row"><button class="btn" data-ok="'+c.id+'">Onayla</button><button class="btn g" data-no="'+c.id+'">Reddet</button></div></div>').join('')+(L.memSuggests||[]).map(m=>'<div class="cf"><b>Kalıcı hafızaya eklensin mi?</b><p style="margin:6px 0">'+esc(m.text)+'</p><div class="row"><button class="btn" data-mok="'+m.id+'">Hafızaya Kaydet</button><button class="btn g" data-mno="'+m.id+'">Yoksay</button></div></div>').join('')+(L.typingText?md(L.typingText):'')+(L.stage?'<div class="live">● '+esc(L.stage)+'</div>':'')+(L.err?'<p style="color:#fca5a5">⚠ '+esc(L.err)+'</p>':'')+'</div></div>'}
+ if(S.live){const L=S.live;h+='<div class="msg ai"><div class="b"><div class="steps">'+L.steps.map(s=>'<div class="st '+s.cls+'">'+esc(s.text)+'</div>').join('')+'</div>'+L.confirms.map(c=>'<div class="cf"><b>Onay gerekiyor:</b> '+esc(c.tool)+'<pre>'+esc(JSON.stringify(c.args,null,1))+'</pre><div class="row"><button class="btn" data-ok="'+c.id+'">Onayla</button><button class="btn g" data-no="'+c.id+'">Reddet</button></div></div>').join('')+(L.typingText?md(L.typingText):'')+(L.stage?'<div class="live">● '+esc(L.stage)+'</div>':'')+(L.err?'<p style="color:#fca5a5">⚠ '+esc(L.err)+'</p>':'')+'</div></div>'}
  w.innerHTML=h;const el=$('#msgs');if(S.stick!==false)el.scrollTop=el.scrollHeight}
 $('#msgs').onscroll=e=>{const m=e.target;S.stick=m.scrollHeight-m.scrollTop-m.clientHeight<80};
-function showSummaryBar(sum){const sb=$('#sbar');if(sum){sb.style.display='flex';$('#stxt').textContent='Özet bellek aktif ('+sum.length+' karakter)'}else{sb.style.display='none'}}
-async function convs(){const qv=($('#sq')&&$('#sq').value.trim())||'';const r=await api('/api/assistant/conversations'+(qv?'?q='+encodeURIComponent(qv):''));
- $('#list').innerHTML=(r.items||[]).map(c=>'<div class="ci'+(c.id===S.conv?' on':'')+(c.pinned?' pin':'')+'" data-id="'+c.id+'"><span>'+(c.pinned?'📌 ':'')+esc(c.title)+'</span><div class="act"><b data-p="'+c.id+'" data-pv="'+(c.pinned?0:1)+'" title="Sabitle">★</b><b data-r="'+c.id+'" data-rt="'+esc(c.title)+'" title="Adlandır">✎</b><b data-d="'+c.id+'" title="Sil">×</b></div></div>').join('')}
-if($('#sq'))$('#sq').oninput=()=>convs();
-async function openConv(id){const r=await api('/api/assistant/conversation/'+id);if(r._status===200){S.conv=id;S.convTitle=r.title;S.msgs=r.messages;S.live=null;showSummaryBar(r.summary);render();convs()}}
-function newConv(){S.conv=null;S.convTitle='';S.msgs=[];S.live=null;S.files=[];S.images=[];showSummaryBar('');renderAtt();render();convs()}
+async function convs(){const r=await api('/api/assistant/conversations');$('#list').innerHTML=(r.items||[]).map(c=>'<div class="ci'+(c.id===S.conv?' on':'')+'" data-id="'+c.id+'"><span>'+esc(c.title)+'</span><b data-d="'+c.id+'">x</b></div>').join('')}
+async function openConv(id){const r=await api('/api/assistant/conversation/'+id);if(r._status===200){S.conv=id;S.msgs=r.messages;S.live=null;render();convs()}}
+function newConv(){S.conv=null;S.msgs=[];S.live=null;S.files=[];S.images=[];renderAtt();render();convs()}
 async function send(){if(S.busy){S.stop=true;if(S.live){S.live.stage='Durduruluyor...';render()}try{await api('/api/assistant/stop',{job_id:S.job})}catch(_){}fin();return}
  const text=$('#in').value.trim();if(!text&&!S.files.length&&!S.images.length)return;
  const sendFiles=[...S.files],sendImages=S.images.map(x=>({name:x.name,media_type:x.media_type,b64:x.b64}));
@@ -1402,7 +1398,7 @@ async function send(){if(S.busy){S.stop=true;if(S.live){S.live.stage='Durduruluy
  if(sendImages.length)userDisp+=(userDisp?'\n':'')+sendImages.map(im=>'![Görsel]('+im.b64+')').join('\n');
  $('#in').value='';$('#in').style.height='auto';S.files=[];S.images=[];renderAtt();
  S.msgs.push({role:'user',content:userDisp});S.busy=true;S.stop=false;S.stick=true;
- S.live={steps:[],confirms:[],memSuggests:[],stage:'Başlıyor...',err:''};$('#go').textContent='■';$('#go').classList.add('stop');render();
+ S.live={steps:[],confirms:[],stage:'Başlıyor...',err:''};$('#go').textContent='■';$('#go').classList.add('stop');render();
  const r=await api('/api/assistant/chat',{message:text,conv_id:S.conv,files:sendFiles,images:sendImages});
  if(r._status!==200){S.live.err=r.error||'Hata';S.live.stage='';fin();return}
  S.conv=r.conv_id;S.job=r.job_id;let after=0,done=false;
@@ -1410,36 +1406,21 @@ async function send(){if(S.busy){S.stop=true;if(S.live){S.live.stage='Durduruluy
   for(const e of p.events){after=e.id;
    if(e.type==='llm')S.live.stage='Model düşünüyor (adım '+e.step+')...';
    else if(e.type==='tool_start'){S.live.steps.push({id:e.name,text:'Çalışıyor: '+e.name+(e.args&&(e.args.url||e.args.sorgu||e.args.gorsel_url||e.args.gorsel_kaynak)?' -> '+(e.args.url||e.args.sorgu||e.args.gorsel_url||e.args.gorsel_kaynak):''),cls:'run'});S.live.stage='Araç çalışıyor: '+e.name}
-   else if(e.type==='tool_end'){const s=[...S.live.steps].reverse().find(x=>x.id===e.name&&x.cls==='run');if(s){s.cls=e.hata?'err':'ok';s.text=(e.hata?'Hata: ':'Tamamlandı: '+e.name+' ('+e.sure+' sn)'+(e.hata?' - '+e.hata:'')}}
+   else if(e.type==='tool_end'){const s=[...S.live.steps].reverse().find(x=>x.id===e.name&&x.cls==='run');if(s){s.cls=e.hata?'err':'ok';s.text=(e.hata?'Hata: ':'Tamamlandı: ')+e.name+' ('+e.sure+' sn)'+(e.hata?' - '+e.hata:'')}}
    else if(e.type==='confirm'){S.live.confirms.push(e);S.live.stage='Onayınız bekleniyor...'}
-   else if(e.type==='mem_suggest'){S.live.memSuggests.push(e)}
    else if(e.type==='final'){const shown=await animateReply(e.text);S.msgs.push({role:'assistant',content:shown});if(S.live)S.live.typingText='';done=true}
    else if(e.type==='error'){S.live.err=e.mesaj;S.live.stage='';done=true}}
   render();if(p.status==='done'||p.status==='error'){if(p.status==='error'&&!S.live.err)S.live.err='İşlem başarısız.';done=true}}
  fin()}
-function fin(){clearTypeTimer();S.busy=false;const had=S.live&&S.live.err;const pendingMem=(S.live&&S.live.memSuggests&&S.live.memSuggests.length);S.live=(had||pendingMem)?S.live:null;$('#go').textContent='↑';$('#go').classList.remove('stop');render();convs();if(had&&!pendingMem){setTimeout(()=>{S.live=null;render()},6000)}}
-$('#w').onclick=async e=>{
- const ok=e.target.dataset.ok,no=e.target.dataset.no;
- if(ok||no){const id=ok||no;await api('/api/assistant/confirm',{id,approve:!!ok});S.live.confirms=S.live.confirms.filter(c=>c.id!==id);S.live.stage='Devam ediliyor...';render();return}
- const mok=e.target.dataset.mok,mno=e.target.dataset.mno;
- if(mok||mno){const id=+(mok||mno);await api('/api/assistant/memory',{action:mok?'approve':'delete',id});if(S.live){S.live.memSuggests=(S.live.memSuggests||[]).filter(m=>m.id!==id);if(!S.busy&&!S.live.err&&!S.live.memSuggests.length)S.live=null}render()}
-};
+function fin(){clearTypeTimer();S.busy=false;const had=S.live&&S.live.err;S.live=had?S.live:null;$('#go').textContent='↑';$('#go').classList.remove('stop');render();convs();if(had){setTimeout(()=>{S.live=null;render()},6000)}}
+$('#w').onclick=async e=>{const ok=e.target.dataset.ok,no=e.target.dataset.no;if(ok||no){const id=ok||no;await api('/api/assistant/confirm',{id,approve:!!ok});S.live.confirms=S.live.confirms.filter(c=>c.id!==id);S.live.stage='Devam ediliyor...';render()}};
 $('#go').onclick=send;$('#nw').onclick=newConv;$('#in').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}};$('#in').oninput=e=>{e.target.style.height='auto';e.target.style.height=Math.min(160,e.target.scrollHeight)+'px'};
-$('#list').onclick=async e=>{
- const d=e.target.dataset.d;if(d){e.stopPropagation();if(confirm('Bu sohbet silinsin mi?')){await api('/api/assistant/conversation/'+d,null,'DELETE');if(S.conv===d)newConv();else convs()}return}
- const p=e.target.dataset.p;if(p){e.stopPropagation();await api('/api/assistant/conversation/'+p,{pinned:+e.target.dataset.pv},'PATCH');convs();return}
- const r=e.target.dataset.r;if(r){e.stopPropagation();const nt=prompt('Yeni sohbet başlığı:',e.target.dataset.rt||'');if(nt&&nt.trim()){await api('/api/assistant/conversation/'+r,{title:nt.trim()},'PATCH');convs()}return}
- const c=e.target.closest('.ci');if(c)openConv(c.dataset.id)
-};
-$('#exp').onclick=()=>{if(!S.msgs.length)return;const mdOut='# '+(S.convTitle||'Malt AI Sohbeti')+'\n\n'+S.msgs.map(m=>'### '+(m.role==='user'?'Kullanıcı':'Malt AI')+'\n\n'+m.content).join('\n\n---\n\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([mdOut],{type:'text/markdown;charset=utf-8'}));a.download='malt_ai_sohbet_'+(S.conv||'yeni')+'.md';a.click()};
-$('#sclr').onclick=async()=>{if(!S.conv)return;await api('/api/assistant/conversation/'+S.conv,{clear_summary:true},'PATCH');showSummaryBar('')};
-async function memLoad(){const r=await api('/api/assistant/memory');$('#mem').innerHTML=(r.items||[]).map(m=>'<div class="mem"><span>'+esc(m.text)+'</span>'+(m.status==='beklemede'?'<span class="tag">onay bekliyor</span><button class="btn" data-a="'+m.id+'">Onayla</button>':'')+'<button class="btn g" data-x="'+m.id+'">Sil</button></div>').join('')||'<p class="hint">Kayıtlı not yok.</p>';if($('#sidIn'))$('#sidIn').value=sid}
+$('#list').onclick=async e=>{const d=e.target.dataset.d;if(d){e.stopPropagation();if(confirm('Bu sohbet silinsin mi?')){await api('/api/assistant/conversation/'+d,null,'DELETE');if(S.conv===d)newConv();else convs()}return}const c=e.target.closest('.ci');if(c)openConv(c.dataset.id)};
+async function memLoad(){const r=await api('/api/assistant/memory');$('#mem').innerHTML=(r.items||[]).map(m=>'<div class="mem"><span>'+esc(m.text)+'</span>'+(m.status==='beklemede'?'<span class="tag">onay bekliyor</span><button class="btn" data-a="'+m.id+'">Onayla</button>':'')+'<button class="btn g" data-x="'+m.id+'">Sil</button></div>').join('')||'<p class="hint">Kayıtlı not yok.</p>'}
 $('#mm').onclick=async()=>{await memLoad();$('#m1').classList.add('on')};$('#mx').onclick=()=>$('#m1').classList.remove('on');
 $('#ma').onclick=async()=>{const t=$('#mi').value.trim();if(t){await api('/api/assistant/memory',{action:'add',text:t});$('#mi').value='';memLoad()}};
-if($('#sidSave'))$('#sidSave').onclick=()=>{const v=($('#sidIn').value||'').trim().toLowerCase();if(!/^[a-f0-9]{16,40}$/.test(v)){alert('Geçerli bir 16-40 haneli hex Profil Anahtarı girin.');return}sid=v;localStorage.setItem('malt_sid',sid);newConv();memLoad()};
 $('#mem').onclick=async e=>{const a=e.target.dataset.a,d=e.target.dataset.x;if(a){await api('/api/assistant/memory',{action:'approve',id:+a});memLoad()}else if(d){await api('/api/assistant/memory',{action:'delete',id:+d});memLoad()}};
 (async()=>{const s=await api('/api/assistant/status');const b=$('#banner');
- if(s.storage&&$('#diskInfo')){$('#diskInfo').textContent=s.storage.persistent?'Kalıcı disk aktif: '+s.storage.path:'Uyarı: Geçici dizin kullanılıyor ('+s.storage.path+'). Render restart sonrası veriler silinebilir; MALT_AI_DATA_DIR tanımlayın.'}
  if(s.locked){b.style.display='block';b.textContent='Asistan kilitli: Render > Environment bölümünde MALT_AI_TOKEN tanımlayın.'}
  else if(!s.llm||!s.llm.configured){b.style.display='block';b.textContent='Model yapılandırılmadı: GEMINI_API_KEY (veya MALT_AI_PROVIDER + MALT_AI_API_KEY) tanımlayın.'}
  else{$('#mdl').textContent=s.llm.provider+' · '+s.llm.model;const off=(s.tools||[]).filter(t=>!t.available);if(off.length){$('#info').textContent='Kapalı araçlar: '+off.map(t=>t.name+' ('+t.reason+')').join(', ')}}
