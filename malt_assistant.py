@@ -45,6 +45,21 @@ if not log.handlers:
     log.addHandler(_h)
     log.setLevel(logging.INFO)
 
+# Modüler çekirdek bağlantıları (isteğe bağlı / geriye dönük uyumlu)
+_ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+
+try:
+    from malt_core.model_router import ModelRouter as _ExternalModelRouter
+except Exception:
+    _ExternalModelRouter = None
+
+try:
+    from malt_integrations.webhooks import AlertDeduplicator as _ExternalAlertDeduplicator
+except Exception:
+    _ExternalAlertDeduplicator = None
+
 
 # ======================================================================================= ayarlar
 def env(name, default=""):
@@ -87,6 +102,10 @@ def redact(text):
 
 def new_id(n=8):
     return uuid.uuid4().hex[:n]
+
+
+_ROUTER = _ExternalModelRouter() if _ExternalModelRouter else None
+_DEDUP = _ExternalAlertDeduplicator(window_sec=env_num("MALT_AI_ALERT_DEDUP_SEC", 300)) if _ExternalAlertDeduplicator else None
 
 
 # ======================================================================================= güvenlik yardımcıları
@@ -162,7 +181,7 @@ def safe_get(url, *, timeout=10, max_bytes=2_000_000, method="GET", scan=False):
             timeout=timeout,
             allow_redirects=False,
             stream=True,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; MaltAI/1.4)", "Accept-Language": "tr,en;q=0.8"},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; MaltAI/1.5)", "Accept-Language": "tr,en;q=0.8"},
         )
         try:
             loc = r.headers.get("Location")
@@ -428,11 +447,20 @@ def chat_once(cfg, messages, system, tools=None, timeout=60):
     return dict(text=(msg.get("content") or "").strip(), tool_calls=calls)
 
 
-def chat(messages, system, tools=None, deadline=None):
-    last = None
-    for label, cfg in (("birincil", llm_config("MALT_AI")), ("yedek", llm_config("MALT_AI_FB"))):
-        if not cfg:
-            continue
+def chat(messages, system, tools=None, deadline=None, task_type="chat"):
+    chain = []
+    for label, prefix in (("birincil", "MALT_AI"), ("yedek", "MALT_AI_FB")):
+        cfg = llm_config(prefix)
+        if cfg:
+            cfg["_label"] = label
+            chain.append(cfg)
+    if _ROUTER and chain and hasattr(_ROUTER, "select"):
+        with contextlib.suppress(Exception):
+            _ROUTER.select(task_type=task_type)
+
+    def _run_cfg(cfg):
+        last_err = None
+        label = cfg.get("_label", "birincil")
         for attempt in range(3):
             to = 60 if deadline is None else max(5.0, min(60.0, deadline - time.monotonic()))
             if deadline is not None and deadline - time.monotonic() < 5:
@@ -442,11 +470,27 @@ def chat(messages, system, tools=None, deadline=None):
                 res["model"] = f"{cfg['provider']}:{cfg['model']}" + ("" if label == "birincil" else " (yedek)")
                 return res
             except LLMError as e:
-                last = e
+                last_err = e
                 log.warning("LLM %s deneme %s başarısız: %s", label, attempt + 1, redact(e))
                 if not e.retryable:
                     break
                 _sleep(max(getattr(e, "retry_after", 0.0), 0.8 * (2 ** attempt)))
+        raise last_err or LLMError("LLM çağrısı başarısız", False)
+
+    if _ROUTER and chain and hasattr(_ROUTER, "execute_with_fallback"):
+        try:
+            return _ROUTER.execute_with_fallback(chain, _run_cfg)
+        except Exception as exc:
+            if isinstance(exc, LLMError):
+                raise
+            raise LLMError(str(exc)[:200], False)
+
+    last = None
+    for cfg in chain:
+        try:
+            return _run_cfg(cfg)
+        except LLMError as e:
+            last = e
     raise last or LLMError("LLM yapılandırılmamış (GEMINI_API_KEY veya MALT_AI_PROVIDER/MALT_AI_API_KEY tanımlayın).", False)
 
 
@@ -699,8 +743,53 @@ def _save_output_image(raw_bytes, ext="png"):
     return out_name, f"/assistant/cikti/{out_name}", f"/assistant/cikti/{out_name}?download=1"
 
 
-def _call_creative_variant(ctx, title, image_url, prompt):
+def _pillow_enhance_bytes(raw, scale=1.5, contrast=1.12, color=1.15, sharpness=1.25):
+    try:
+        from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+    except ImportError:
+        raise ToolError("Pillow kütüphanesi kurulu değil; yerel görsel iyileştirme yapılamıyor.")
+
+    im = Image.open(io.BytesIO(raw))
+    has_alpha = im.mode in ("RGBA", "LA") or ("transparency" in im.info)
+    alpha = im.convert("RGBA").split()[-1] if has_alpha else None
+    rgb = im.convert("RGB")
+    w, h = rgb.size
+
+    sc = max(1.0, min(3.0, float(scale or (2.0 if max(w, h) < 1200 else 1.0))))
+    if sc > 1.0:
+        nw, nh = int(w * sc), int(h * sc)
+        rgb = rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+        if alpha is not None:
+            alpha = alpha.resize((nw, nh), Image.Resampling.LANCZOS)
+
+    rgb = ImageOps.autocontrast(rgb, cutoff=1)
+    rgb = ImageEnhance.Contrast(rgb).enhance(float(contrast or 1.12))
+    rgb = ImageEnhance.Color(rgb).enhance(float(color or 1.15))
+    rgb = ImageEnhance.Sharpness(rgb).enhance(float(sharpness or 1.25))
+    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3))
+
+    out_im = rgb.convert("RGBA")
+    if alpha is not None:
+        out_im.putalpha(alpha)
+    else:
+        out_im = rgb
+
+    buf = io.BytesIO()
+    out_im.save(buf, format="PNG", optimize=True)
+    fname, view_url, dl_url = _save_output_image(buf.getvalue(), "png")
+    return dict(
+        mod="pillow",
+        dosya=fname,
+        onceki_boyut=f"{w}x{h}",
+        yeni_boyut=f"{out_im.size[0]}x{out_im.size[1]}",
+        onizleme_url=view_url,
+        indirme_url=dl_url,
+    )
+
+
+def _call_creative_variant(ctx, title, image_url, prompt, fallback_pillow=False):
     img_ref = str(image_url or "").strip()
+    raw_local = None
     if img_ref.startswith("/assistant/girdi/") or img_ref.startswith("/assistant/cikti/"):
         sub = "girdi" if "/girdi/" in img_ref else "cikti"
         name = img_ref.split("/")[-1].split("?")[0]
@@ -710,18 +799,33 @@ def _call_creative_variant(ctx, title, image_url, prompt):
         if not os.path.isfile(path):
             raise ToolError("Yerel görsel bulunamadı (oturum yenilenmiş olabilir, tekrar yükleyin).")
         with open(path, "rb") as f:
-            raw = f.read()
+            raw_local = f.read()
         ext = name.rsplit(".", 1)[-1]
         mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
-        img_ref = f"data:{mime};base64," + base64.b64encode(raw).decode()
-    code, d = _internal_post(
-        ctx,
-        "/api/creative-variant",
-        {"title": title or "Studio Asset", "image_url": img_ref, "prompt": prompt or ""},
-        95,
-    )
+        img_ref = f"data:{mime};base64," + base64.b64encode(raw_local).decode()
+
+    try:
+        code, d = _internal_post(
+            ctx,
+            "/api/creative-variant",
+            {"title": title or "Studio Asset", "image_url": img_ref, "prompt": prompt or ""},
+            95,
+        )
+    except Exception as exc:
+        if fallback_pillow and raw_local:
+            out = _pillow_enhance_bytes(raw_local)
+            out["not_"] = f"AI varyant ucu hata verdi ({redact(exc)[:120]}); yerel Pillow iyileştirmesine düşüldü."
+            return out
+        raise ToolError(f"Varyant servisine ulaşılamadı: {redact(exc)[:160]}")
+
     if code != 200:
-        raise ToolError(f"Varyant üretilemedi (HTTP {code}): {redact(d.get('error', 'sunucu hatası'))[:180]}")
+        err_msg = f"Varyant üretilemedi (HTTP {code}): {redact(d.get('error', 'sunucu hatası'))[:180]}"
+        if fallback_pillow and raw_local:
+            out = _pillow_enhance_bytes(raw_local)
+            out["not_"] = err_msg + " Yerel Pillow iyileştirmesine düşüldü."
+            return out
+        raise ToolError(err_msg)
+
     out_url = d.get("image_url") or d.get("url") or d.get("result_url") or d.get("output") or d.get("b64_json") or d.get("data") or ""
     if isinstance(out_url, str) and not out_url.startswith(("http://", "https://", "data:image/")) and len(out_url) > 200:
         out_url = "data:image/png;base64," + out_url
@@ -753,53 +857,19 @@ def tool_gorsel_iyilestir(ctx, a):
         if not prompt_text:
             raise ToolError("AI stüdyo varyantı için prompt gerekli.")
         b64_data = "data:image/png;base64," + base64.b64encode(raw).decode()
-        res = _call_creative_variant(ctx, a.get("baslik", "Malt AI Enhanced"), b64_data, prompt_text)
+        res = _call_creative_variant(ctx, a.get("baslik", "Malt AI Enhanced"), b64_data, prompt_text, fallback_pillow=True)
         res["mod"] = "ai_varyant"
         return res
 
-    try:
-        from PIL import Image, ImageEnhance, ImageFilter, ImageOps
-    except ImportError:
-        raise ToolError("Pillow kütüphanesi kurulu değil; yerel görsel iyileştirme yapılamıyor.")
-
-    im = Image.open(io.BytesIO(raw))
-    has_alpha = im.mode in ("RGBA", "LA") or ("transparency" in im.info)
-    alpha = im.convert("RGBA").split()[-1] if has_alpha else None
-    rgb = im.convert("RGB")
-    w, h = rgb.size
-
-    scale = float(a.get("olcek") or (2.0 if max(w, h) < 1200 else 1.0))
-    scale = max(1.0, min(3.0, scale))
-    if scale > 1.0:
-        nw, nh = int(w * scale), int(h * scale)
-        rgb = rgb.resize((nw, nh), Image.Resampling.LANCZOS)
-        if alpha is not None:
-            alpha = alpha.resize((nw, nh), Image.Resampling.LANCZOS)
-
-    rgb = ImageOps.autocontrast(rgb, cutoff=1)
-    rgb = ImageEnhance.Contrast(rgb).enhance(float(a.get("kontrast") or 1.12))
-    rgb = ImageEnhance.Color(rgb).enhance(float(a.get("canlilik") or 1.15))
-    rgb = ImageEnhance.Sharpness(rgb).enhance(float(a.get("keskinlik") or 1.25))
-    rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3))
-
-    out_im = rgb.convert("RGBA")
-    if alpha is not None:
-        out_im.putalpha(alpha)
-    else:
-        out_im = rgb
-
-    buf = io.BytesIO()
-    out_im.save(buf, format="PNG", optimize=True)
-    fname, view_url, dl_url = _save_output_image(buf.getvalue(), "png")
-    return dict(
-        mod="pillow",
-        dosya=fname,
-        onceki_boyut=f"{w}x{h}",
-        yeni_boyut=f"{out_im.size[0]}x{out_im.size[1]}",
-        onizleme_url=view_url,
-        indirme_url=dl_url,
-        not_="Görsel yerel Pillow işleme ile büyütüldü ve kontrast/renk/keskinlik iyileştirildi. Kullanıcıya indirme bağlantısını paylaş.",
+    out = _pillow_enhance_bytes(
+        raw,
+        scale=a.get("olcek"),
+        contrast=a.get("kontrast"),
+        color=a.get("canlilik"),
+        sharpness=a.get("keskinlik"),
     )
+    out["not_"] = "Görsel yerel Pillow işleme ile büyütüldü ve kontrast/renk/keskinlik iyileştirildi. Kullanıcıya indirme bağlantısını paylaş."
+    return out
 
 
 def tool_json_analiz(ctx, a):
@@ -1020,7 +1090,7 @@ def tool_prompt_uret(ctx, a):
 
 
 def tool_varyant_uret(ctx, a):
-    return _call_creative_variant(ctx, a.get("baslik", "Studio Asset"), a.get("gorsel_url", ""), a.get("prompt", ""))
+    return _call_creative_variant(ctx, a.get("baslik", "Studio Asset"), a.get("gorsel_url", ""), a.get("prompt", ""), fallback_pillow=False)
 
 
 def tool_hafiza_oner(ctx, a):
@@ -1265,6 +1335,7 @@ def run_job(app, serper, job, sid, conv, text, files, images=None):
         tools = [dict(name=n, description=t["desc"], parameters=t["schema"]) for n, t in TOOLS.items() if tool_available(n, ctx)[0]]
         system = build_system(ctx, sid)
         seen, final = {}, ""
+        task_type = "vision" if images else "chat"
         for it in range(MAX_ITERS):
             if q("SELECT cancel FROM job WHERE id=?", (job,), one=True)[0]:
                 raise LLMError("İşlem kullanıcı tarafından durduruldu.", False)
@@ -1275,6 +1346,7 @@ def run_job(app, serper, job, sid, conv, text, files, images=None):
                 system + ("\n\nSon adımdasın: artık araç çağırma, elindeki sonuçlarla yanıtla." if last else ""),
                 None if last else tools,
                 deadline,
+                task_type=task_type,
             )
             if not r["tool_calls"]:
                 final = r["text"]
@@ -1373,6 +1445,16 @@ def api_webhook():
     host = hostkey(url) if url else re.sub(r"[^\w.\-]", "", str(d.get("host") or ""))[:100]
     msg = sanitize(str(d.get("message") or d.get("error") or "Alarm tetiklendi").strip())[0][:500]
     auto_scan = bool(d.get("auto_scan"))
+
+    if _DEDUP and hasattr(_DEDUP, "ingest"):
+        try:
+            dedup = _DEDUP.ingest(source, level, host or url, msg)
+            if dedup.get("duplicate"):
+                audit("webhook", "alarm_tekrar", f"{source} {level} x{dedup.get('repeat_count')}: {msg[:100]}")
+                return jsonify(ok=True, duplicate=True, repeat_count=dedup.get("repeat_count"), fingerprint=dedup.get("fingerprint")), 202
+        except Exception:
+            pass
+
     alert_id = new_id(12)
     scan_summary = ""
 
@@ -1395,7 +1477,7 @@ def api_webhook():
         (alert_id, time.time(), source, level, host, url, msg, scan_summary),
     )
     audit("webhook", "alarm", f"{source} {level} {host or url}: {msg[:120]}")
-    return jsonify(ok=True, alert_id=alert_id, auto_scan=auto_scan), 202
+    return jsonify(ok=True, alert_id=alert_id, auto_scan=auto_scan, duplicate=False), 202
 
 
 @bp.route("/api/assistant/alerts")
@@ -1437,6 +1519,7 @@ def api_status():
         token_required=bool(token_value()),
         locked=(not token_value() and env("MALT_AI_ALLOW_ANON") != "1"),
         webhook_hmac=bool(webhook_secret()),
+        modules=dict(model_router=bool(_ROUTER), webhook_dedup=bool(_DEDUP)),
         llm=dict(configured=bool(cfg), provider=cfg and cfg["provider"], model=cfg and cfg["model"], fallback=bool(llm_config("MALT_AI_FB"))),
         scan_hosts=[h for h in env("MALT_AI_SCAN_HOSTS").split(",") if h.strip()],
         tools=[
