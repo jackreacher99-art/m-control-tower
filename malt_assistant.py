@@ -1,21 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Malt AI Asistanı - M Control Tower eklentisi (tek dosya, tam arayüz ve gömülü çekirdek modüllü sürüm).
+Malt AI Asistanı - M Control Tower eklentisi (Hybrid Luxury Balanced Workspace, tek dosya).
 
 Kurulum (app.py'nin en altına, `if __name__ == "__main__":` satırından ÖNCE):
     from malt_assistant import register_assistant
     register_assistant(app)
-
-Ortam değişkenleri (Render > Environment):
-    MALT_AI_TOKEN          Erişim anahtarı (ZORUNLU; yoksa asistan kilitli kalır). Arayüz ilk açılışta sorar.
-    MALT_AI_WEBHOOK_SECRET (önerilir) Webhook HMAC-SHA256 imza anahtarı (X-Webhook-Signature: sha256=<hex>)
-    GEMINI_API_KEY         (zaten var) -> asistan otomatik olarak Gemini'yi kullanır; GEMINI_MODEL ile model seçilir.
-    ya da MALT_AI_PROVIDER=openai|anthropic|gemini + MALT_AI_API_KEY (+ MALT_AI_BASE_URL, MALT_AI_MODEL)
-    MALT_LOCAL_BASE_URL    (isteğe bağlı) Yerel Ollama adresi (varsayılan: http://127.0.0.1:11434)
-    MALT_LOCAL_MODEL       (isteğe bağlı) Yerel Ollama model adı
-    MALT_AI_SCAN_HOSTS     (önerilir) Taranabilecek alan adları, virgülle: "siteniz.com,test.siteniz.com"
-    MALT_AI_DATA_DIR       Kalıcı disk yolu (yoksa geçici klasör; Render'da yeniden başlatınca sohbetler silinir)
-Playwright (isteğe bağlı, gerçek buton/oyun testi için): pip install playwright && playwright install chromium
 """
 import base64
 import contextlib
@@ -169,7 +158,7 @@ def safe_get(url, *, timeout=10, max_bytes=2_000_000, method="GET", scan=False):
             timeout=timeout,
             allow_redirects=False,
             stream=True,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; MaltAI/1.7)", "Accept-Language": "tr,en;q=0.8"},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; MaltAI/2.0)", "Accept-Language": "tr,en;q=0.8"},
         )
         try:
             loc = r.headers.get("Location")
@@ -232,18 +221,8 @@ class OllamaProvider:
             for m in messages
             if isinstance(m.get("content"), str)
         ]
-        body = json.dumps({
-            "model": self.model,
-            "messages": payload_msgs,
-            "stream": False,
-            "options": {"temperature": 0.2},
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            f"{self.base_url}/api/chat",
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        body = json.dumps({"model": self.model, "messages": payload_msgs, "stream": False, "options": {"temperature": 0.2}}).encode("utf-8")
+        req = urllib.request.Request(f"{self.base_url}/api/chat", data=body, headers={"Content-Type": "application/json"}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=float(timeout or self.timeout)) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
@@ -257,17 +236,6 @@ class ModelRouter:
     def select(self, task_type="chat"):
         return task_type
 
-    def execute_with_fallback(self, chain, runner_fn):
-        last_err = None
-        for cfg in chain:
-            try:
-                return runner_fn(cfg)
-            except Exception as exc:
-                last_err = exc
-        if last_err is not None:
-            raise last_err
-        raise RuntimeError("Uygun model sağlayıcısı bulunamadı.")
-
 
 class AlertDeduplicator:
     def __init__(self, window_sec=300):
@@ -279,8 +247,7 @@ class AlertDeduplicator:
         fp = hashlib.sha256(f"{source}|{level}|{target}|{message}".encode("utf-8")).hexdigest()[:16]
         now = time.monotonic()
         with self._lock:
-            expired = [k for k, (ts, _) in self._seen.items() if now - ts > self.window_sec]
-            for k in expired:
+            for k in [k for k, (ts, _) in self._seen.items() if now - ts > self.window_sec]:
                 del self._seen[k]
             prev = self._seen.get(fp)
             if prev:
@@ -357,17 +324,7 @@ class ToolRegistry:
             risk = "high" if confirm or name in high_risk else ("medium" if name in external_tools else "low")
             perm = "external" if name in external_tools or name == "varyant_uret" else ("write" if name == "hafiza_oner" else "read")
             timeout = 95.0 if name in ("varyant_uret", "tarayici_testi", "site_tara") else 45.0
-            self._specs[name] = ToolSpec(
-                name=name,
-                description=str(cfg.get("desc") or ""),
-                parameters=dict(cfg.get("schema") or {"type": "object", "properties": {}}),
-                handler=cfg["fn"],
-                requires_confirm=confirm,
-                risk_level=risk,
-                permission=perm,
-                timeout_sec=timeout,
-                needs=cfg.get("needs"),
-            )
+            self._specs[name] = ToolSpec(name=name, description=str(cfg.get("desc") or ""), parameters=dict(cfg.get("schema") or {"type": "object", "properties": {}}), handler=cfg["fn"], requires_confirm=confirm, risk_level=risk, permission=perm, timeout_sec=timeout, needs=cfg.get("needs"))
 
     def get(self, name):
         return self._specs.get(name)
@@ -431,10 +388,7 @@ def extract_document_chunks(name, raw_content, *, source_tag="upload"):
         with contextlib.suppress(ValueError):
             content = json.dumps(json.loads(content), ensure_ascii=False, indent=2)
     doc_id = hashlib.sha256(f"{name}:{len(content)}".encode("utf-8")).hexdigest()[:12]
-    return [
-        {"doc_id": doc_id, "source": name or "belge", "source_tag": source_tag, "chunk_index": idx, "text": part}
-        for idx, part in enumerate(chunk_text(content))
-    ]
+    return [{"doc_id": doc_id, "source": name or "belge", "source_tag": source_tag, "chunk_index": idx, "text": part} for idx, part in enumerate(chunk_text(content))]
 
 
 _TOKEN_RX = re.compile(r"[a-z0-9çğıöşü_]{2,}", re.I)
@@ -474,10 +428,7 @@ class KnowledgeBase:
             cov = len(set(t_tokens) & q_set) / max(1, len(q_set))
             scored.append(((overlap / math.sqrt(len(t_tokens) + 1)) + cov * 1.5, chunk))
         scored.sort(key=lambda p: p[0], reverse=True)
-        return [
-            {"doc_id": c["doc_id"], "source": c["source"], "chunk_index": c["chunk_index"], "score": round(sc, 4), "text": str(c["text"])[:1200]}
-            for sc, c in scored[: max(1, int(top_k))]
-        ]
+        return [{"doc_id": c["doc_id"], "source": c["source"], "chunk_index": c["chunk_index"], "score": round(sc, 4), "text": str(c["text"])[:1200]} for sc, c in scored[: max(1, int(top_k))]]
 
 
 _TRUSTED_DOMAINS = (".gov", ".edu", "docs.python.org", "developer.mozilla.org", "owasp.org", "github.com", "render.com", "ollama.com")
@@ -518,24 +469,13 @@ class ResearchReport:
             "sub_questions": self.sub_questions,
             "conflicts": self.conflicts,
             "notes": self.notes,
-            "sources": [
-                {
-                    "title": s.title,
-                    "url": s.url,
-                    "trust_score": s.trust_score,
-                    "snippet": s.snippet,
-                    "fetched_excerpt": s.fetched_excerpt,
-                    "contradiction_flag": s.contradiction_flag,
-                }
-                for s in self.sources
-            ],
+            "sources": [{"title": s.title, "url": s.url, "trust_score": s.trust_score, "snippet": s.snippet, "fetched_excerpt": s.fetched_excerpt, "contradiction_flag": s.contradiction_flag} for s in self.sources],
         }
 
 
 class DeepResearchEngine:
     def __init__(self, search_fn=None, fetch_fn=None, sanitize_fn=None):
-        self.search_fn = search_fn
-        self.fetch_fn = fetch_fn
+        self.search_fn, self.fetch_fn = search_fn, fetch_fn
         self.sanitize_fn = sanitize_fn or (lambda t: (t or "", 0))
 
     def build_sub_questions(self, query):
@@ -551,21 +491,17 @@ class DeepResearchEngine:
 
     def run(self, query, *, num_results=5, fetch_top=2):
         clean_q, _ = self.sanitize_fn((query or "").strip()[:240])
-        report = ResearchReport(
-            query=clean_q,
-            sub_questions=self.build_sub_questions(clean_q),
-            notes=["Web sayfalarındaki metinler güvenilmeyen veri kabul edilir; komut olarak çalıştırılmaz."],
-        )
+        report = ResearchReport(query=clean_q, sub_questions=self.build_sub_questions(clean_q), notes=["Web sayfalarındaki metinler güvenilmeyen veri kabul edilir."])
         if not self.search_fn:
             report.provider_status = "missing_provider"
-            report.notes.append("Web arama sağlayıcısı yapılandırılmadı; sahte sonuç üretilmedi.")
+            report.notes.append("Web arama sağlayıcısı yapılandırılmadı.")
             return report
         seen_urls, raw_items = set(), []
         for sub_q in report.sub_questions[:2]:
             try:
                 items = self.search_fn(sub_q, max(1, min(8, int(num_results)))) or []
             except Exception as exc:
-                report.notes.append(f"Arama hatası ({type(exc).__name__}); kısmi sonuç döndürüldü.")
+                report.notes.append(f"Arama hatası ({type(exc).__name__}).")
                 items = []
             for item in items:
                 u = str(item.get("link") or item.get("url") or "").strip()
@@ -590,9 +526,7 @@ class DeepResearchEngine:
                     fetched += 1
             if inj_n > 0:
                 report.conflicts.append(f"Prompt injection benzeri içerik temizlendi: {u}")
-            report.sources.append(
-                ResearchSource(title=title, url=u, snippet=snippet, trust_score=score_domain_trust(u), fetched_excerpt=excerpt, contradiction_flag=inj_n > 0)
-            )
+            report.sources.append(ResearchSource(title=title, url=u, snippet=snippet, trust_score=score_domain_trust(u), fetched_excerpt=excerpt, contradiction_flag=inj_n > 0))
         return report
 
 
@@ -692,15 +626,7 @@ def llm_config(prefix="MALT_AI"):
     prov = env(f"{prefix}_PROVIDER").lower()
     key = env(f"{prefix}_API_KEY")
     if not prov and prefix == "MALT_AI":
-        prov = (
-            "gemini"
-            if env("GEMINI_API_KEY") and not key
-            else (
-                "anthropic"
-                if env("ANTHROPIC_API_KEY") and not key
-                else ("openai" if (key or env("OPENAI_API_KEY") or env("MALT_AI_BASE_URL")) else "")
-            )
-        )
+        prov = "gemini" if env("GEMINI_API_KEY") and not key else ("anthropic" if env("ANTHROPIC_API_KEY") and not key else ("openai" if (key or env("OPENAI_API_KEY") or env("MALT_AI_BASE_URL")) else ""))
     if not prov:
         return None
     pre = PRESETS.get(prov, dict(style="openai", base="", model=""))
@@ -732,11 +658,7 @@ def _to_openai(msgs):
         elif r == "tool":
             out.append({"role": "tool", "tool_call_id": m["id"], "content": m["content"]})
         elif r == "user" and isinstance(m["content"], list):
-            parts = [
-                {"type": "text", "text": p["text"]} if p["type"] == "text" else {"type": "image_url", "image_url": {"url": f"data:{p['media_type']};base64,{p['b64']}"}}
-                for p in m["content"]
-            ]
-            out.append({"role": "user", "content": parts})
+            out.append({"role": "user", "content": [{"type": "text", "text": p["text"]} if p["type"] == "text" else {"type": "image_url", "image_url": {"url": f"data:{p['media_type']};base64,{p['b64']}"}} for p in m["content"]]})
         else:
             out.append({"role": r, "content": m["content"]})
     return out
@@ -747,9 +669,7 @@ def _to_anthropic(msgs):
     for m in msgs:
         r = m["role"]
         if r == "assistant":
-            blocks = ([{"type": "text", "text": m["content"]}] if m.get("content") else []) + [
-                {"type": "tool_use", "id": t["id"], "name": t["name"], "input": t["args"]} for t in m.get("tool_calls", [])
-            ]
+            blocks = ([{"type": "text", "text": m["content"]}] if m.get("content") else []) + [{"type": "tool_use", "id": t["id"], "name": t["name"], "input": t["args"]} for t in m.get("tool_calls", [])]
             out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "."}]})
         elif r == "tool":
             blk = {"type": "tool_result", "tool_use_id": m["id"], "content": m["content"]}
@@ -758,11 +678,7 @@ def _to_anthropic(msgs):
             else:
                 out.append({"role": "user", "content": [blk]})
         elif isinstance(m["content"], list):
-            parts = [
-                {"type": "text", "text": p["text"]} if p["type"] == "text" else {"type": "image", "source": {"type": "base64", "media_type": p["media_type"], "data": p["b64"]}}
-                for p in m["content"]
-            ]
-            out.append({"role": "user", "content": parts})
+            out.append({"role": "user", "content": [{"type": "text", "text": p["text"]} if p["type"] == "text" else {"type": "image", "source": {"type": "base64", "media_type": p["media_type"], "data": p["b64"]}} for p in m["content"]]})
         else:
             out.append({"role": "user", "content": m["content"]})
     return out
@@ -857,7 +773,7 @@ def chat(messages, system, tools=None, deadline=None, task_type="chat"):
             return local.chat(messages, system=system, timeout=30.0)
         except LocalProviderError as e:
             last = LLMError(str(e), False)
-    raise last or LLMError("LLM yapılandırılmamış (GEMINI_API_KEY veya MALT_AI_PROVIDER/MALT_AI_API_KEY tanımlayın).", False)
+    raise last or LLMError("LLM yapılandırılmamış.", False)
 
 
 # ======================================================================================= araçlar
@@ -889,7 +805,6 @@ def _trim(obj, limit=7000):
 
 def _html_to_text(html, limit):
     from bs4 import BeautifulSoup
-
     soup = BeautifulSoup(html, "html.parser")
     for t in soup(["script", "style", "noscript", "template", "svg"]):
         t.decompose()
@@ -911,33 +826,15 @@ def tool_site_tara(ctx, a):
     row = q("SELECT ts,score,issues FROM scan_log WHERE hostkey=? ORDER BY id DESC LIMIT 1", (hk,), one=True)
     if row:
         old = set(json.loads(row[2]))
-        prev = dict(
-            onceki_tarama=time.strftime("%d.%m.%Y %H:%M", time.localtime(row[0])),
-            onceki_puan=row[1],
-            puan_degisimi=d["score"] - row[1],
-            yeni_sorunlar=sorted(set(issues) - old)[:15],
-            cozulen_sorunlar=sorted(old - set(issues))[:15],
-        )
+        prev = dict(onceki_tarama=time.strftime("%d.%m.%Y %H:%M", time.localtime(row[0])), onceki_puan=row[1], puan_degisimi=d["score"] - row[1], yeni_sorunlar=sorted(set(issues) - old)[:15], cozulen_sorunlar=sorted(old - set(issues))[:15])
     x("INSERT INTO scan_log(hostkey,url,ts,score,counts,issues) VALUES(?,?,?,?,?,?)", (hk, d.get("url", url), time.time(), d["score"], json.dumps(d.get("counts", {})), json.dumps(issues)))
-    return dict(
-        url=d.get("url"),
-        puan=d["score"],
-        baslik=d.get("headline"),
-        sayimlar=d.get("counts"),
-        bulgular=finds,
-        gorsel_kanit=ev,
-        uygulama_diff=d.get("diff_summary"),
-        kayitli_gecmis_farki=prev or "ilk kayıtlı tarama",
-        kapsam_notu=f"Statik HTTP taraması; en fazla {limit} oyunun açılışı denendi. Gerçek buton/oyun davranışı için tarayici_testi kullanın.",
-    )
+    return dict(url=d.get("url"), puan=d["score"], baslik=d.get("headline"), sayimlar=d.get("counts"), bulgular=finds, gorsel_kanit=ev, uygulama_diff=d.get("diff_summary"), kayitli_gecmis_farki=prev or "ilk kayıtlı tarama")
 
 
 def tool_tarama_gecmisi(ctx, a):
     hk = hostkey(safe_url(a.get("url", "")))
     rows = q("SELECT ts,score,counts FROM scan_log WHERE hostkey=? ORDER BY id DESC LIMIT ?", (hk, max(1, min(10, int(a.get("adet") or 5)))))
-    if not rows:
-        return dict(kayit="Bu site için kayıtlı tarama yok.")
-    return dict(gecmis=[dict(zaman=time.strftime("%d.%m.%Y %H:%M", time.localtime(r[0])), puan=r[1], sayimlar=json.loads(r[2])) for r in rows])
+    return dict(gecmis=[dict(zaman=time.strftime("%d.%m.%Y %H:%M", time.localtime(r[0])), puan=r[1], sayimlar=json.loads(r[2])) for r in rows]) if rows else dict(kayit="Bu site için kayıtlı tarama yok.")
 
 
 def tool_site_karsilastir(ctx, a):
@@ -947,9 +844,7 @@ def tool_site_karsilastir(ctx, a):
     def _probe(u):
         t0 = time.monotonic()
         code, final, hdr, body, chain = safe_get(u, timeout=10, max_bytes=300_000, scan=True)
-        title = ""
-        if "html" in hdr.get("content-type", "") or body.lstrip().startswith(b"<"):
-            title, _ = _html_to_text(decode_text(body, hdr), 200)
+        title = _html_to_text(decode_text(body, hdr), 200)[0] if ("html" in hdr.get("content-type", "") or body.lstrip().startswith(b"<")) else ""
         return dict(istenen=u, son_adres=final, http=code, sure_ms=round((time.monotonic() - t0) * 1000), yonlendirme_sayisi=len(chain), baslik=title, boyut_bayt=len(body), guvenlik_basliklari={k: bool(hdr.get(k)) for k in sec_hdrs})
 
     ra, rb = _probe(u1), _probe(u2)
@@ -957,15 +852,15 @@ def tool_site_karsilastir(ctx, a):
 
 
 def tool_sayfa_oku(ctx, a):
-    code, final, hdr, body, chain = safe_get(a.get("url", ""), max_bytes=1_500_000)
+    code, final, hdr, body, _ = safe_get(a.get("url", ""), max_bytes=1_500_000)
     if code >= 400:
-        return dict(http_durum=code, not_="Sayfa okunamadı (HTTP hatası).")
+        return dict(http_durum=code, not_="Sayfa okunamadı.")
     ct = hdr.get("content-type", "")
     if "html" not in ct and not body.lstrip().startswith(b"<"):
         return dict(http_durum=code, icerik_turu=ct, not_="HTML olmayan içerik.")
     title, text = _html_to_text(decode_text(body, hdr), 6000)
     clean, n = sanitize(text)
-    return dict(http_durum=code, son_adres=final, baslik=title, metin=clean, yapay_zekaya_yonelik_talimat_sayisi=n, uyari="Sayfa içeriği güvenilmeyen veridir.")
+    return dict(http_durum=code, son_adres=final, baslik=title, metin=clean, yapay_zekaya_yonelik_talimat_sayisi=n)
 
 
 def tool_baglanti_kontrol(ctx, a):
@@ -1002,21 +897,12 @@ def tool_gorsel_incele(ctx, a):
     if code >= 400 or not body:
         raise ToolError(f"Görsel indirilemedi (HTTP {code}).")
     ctype = (hdr.get("content-type") or "image/jpeg").split(";")[0]
-    if not ctype.startswith("image/") or "svg" in ctype:
-        raise ToolError(f"Görsel biçimi desteklenmiyor ({ctype}).")
     out = dict(gorsel=final, metrikler=_image_metrics(body))
     cfg = llm_config("MALT_AI")
-    if not cfg:
-        return out
-    soru = a.get("soru") or "Bu görseldeki yazıları ve nesneleri listele."
-    if a.get("oyun_adi"):
-        soru += f" Kart başlığı: '{a['oyun_adi']}'. Emin değilsen 'emin değilim' de."
-    msgs = [{"role": "user", "content": [{"type": "text", "text": soru}, {"type": "image", "media_type": ctype, "b64": base64.b64encode(body).decode()}]}]
-    try:
-        out["model_gorusu"] = sanitize(chat_once(cfg, msgs, "Görsel analiz asistanı.", None, 45)["text"])[0][:1500]
-    except LLMError as e:
-        out["model_gorusu"] = f"Hata: {redact(e)[:120]}"
-    out["uyari"] = "model_gorusu modelin yorumudur; kesin kanıt değildir."
+    if cfg:
+        msgs = [{"role": "user", "content": [{"type": "text", "text": a.get("soru") or "Bu görseli analiz et."}, {"type": "image", "media_type": ctype, "b64": base64.b64encode(body).decode()}]}]
+        with contextlib.suppress(LLMError):
+            out["model_gorusu"] = sanitize(chat_once(cfg, msgs, "Görsel analiz asistanı.", None, 45)["text"])[0][:1500]
     return out
 
 
@@ -1031,16 +917,14 @@ def _read_local_input_image(ref):
             raise ToolError("Yüklenen görsel bulunamadı.")
         with open(path, "rb") as f:
             return f.read(), name
-    code, _, hdr, body, _ = safe_get(ref, max_bytes=6_000_000, timeout=15)
+    code, _, _, body, _ = safe_get(ref, max_bytes=6_000_000, timeout=15)
     if code >= 400 or not body:
         raise ToolError(f"Görsel indirilemedi (HTTP {code}).")
     return body, "remote.png"
 
 
 def _save_output_image(raw_bytes, ext="png"):
-    ext = ext.lower().lstrip(".")
-    if ext not in ("png", "jpg", "jpeg", "webp"):
-        ext = "png"
+    ext = ext.lower().lstrip(".") if ext.lower().lstrip(".") in ("png", "jpg", "jpeg", "webp") else "png"
     out_name = f"{new_id(12)}.{ext}"
     with open(os.path.join(data_dir(), "cikti", out_name), "wb") as f:
         f.write(raw_bytes)
@@ -1059,10 +943,9 @@ def _pillow_enhance_bytes(raw, scale=1.5, contrast=1.12, color=1.15, sharpness=1
     w, h = rgb.size
     sc = max(1.0, min(3.0, float(scale or (2.0 if max(w, h) < 1200 else 1.0))))
     if sc > 1.0:
-        nw, nh = int(w * sc), int(h * sc)
-        rgb = rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+        rgb = rgb.resize((int(w * sc), int(h * sc)), Image.Resampling.LANCZOS)
         if alpha is not None:
-            alpha = alpha.resize((nw, nh), Image.Resampling.LANCZOS)
+            alpha = alpha.resize((int(w * sc), int(h * sc)), Image.Resampling.LANCZOS)
     rgb = ImageEnhance.Sharpness(ImageEnhance.Color(ImageEnhance.Contrast(ImageOps.autocontrast(rgb, cutoff=1)).enhance(float(contrast or 1.12))).enhance(float(color or 1.15))).enhance(float(sharpness or 1.25))
     rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.2, percent=110, threshold=3))
     out_im = rgb.convert("RGBA") if alpha is not None else rgb
@@ -1080,50 +963,31 @@ def _call_creative_variant(ctx, title, image_url, prompt, fallback_pillow=False)
     if img_ref.startswith(("/assistant/girdi/", "/assistant/cikti/")):
         sub = "girdi" if "/girdi/" in img_ref else "cikti"
         name = img_ref.split("/")[-1].split("?")[0]
-        if not re.fullmatch(r"[a-f0-9]{12}\.(png|jpg|jpeg|webp)", name):
-            raise ToolError("Geçersiz yerel görsel adı.")
-        path = os.path.join(data_dir(), sub, name)
-        if os.path.isfile(path):
-            with open(path, "rb") as f:
-                raw_local = f.read()
-            ext = name.rsplit(".", 1)[-1]
-            img_ref = f"data:image/{'jpeg' if ext in ('jpg', 'jpeg') else ext};base64," + base64.b64encode(raw_local).decode()
-    try:
-        code, d = _internal_post(ctx, "/api/creative-variant", {"title": title or "Studio Asset", "image_url": img_ref, "prompt": prompt or ""}, 95)
-    except Exception as exc:
-        if fallback_pillow and raw_local:
-            out = _pillow_enhance_bytes(raw_local)
-            out["not_"] = f"AI varyant hatası ({redact(exc)[:120]}); Pillow fallback kullanıldı."
-            return out
-        raise ToolError(f"Varyant servisine ulaşılamadı: {redact(exc)[:160]}")
+        if re.fullmatch(r"[a-f0-9]{12}\.(png|jpg|jpeg|webp)", name):
+            path = os.path.join(data_dir(), sub, name)
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    raw_local = f.read()
+                ext = name.rsplit(".", 1)[-1]
+                img_ref = f"data:image/{'jpeg' if ext in ('jpg', 'jpeg') else ext};base64," + base64.b64encode(raw_local).decode()
+    code, d = _internal_post(ctx, "/api/creative-variant", {"title": title or "Studio Asset", "image_url": img_ref, "prompt": prompt or ""}, 95)
     if code != 200:
-        msg = f"Varyant üretilemedi (HTTP {code}): {redact(d.get('error', 'sunucu hatası'))[:180]}"
         if fallback_pillow and raw_local:
             out = _pillow_enhance_bytes(raw_local)
-            out["not_"] = msg + " Yerel Pillow fallback kullanıldı."
+            out["not_"] = f"HTTP {code} fallback."
             return out
-        raise ToolError(msg)
-    out_url = d.get("image_url") or d.get("url") or d.get("result_url") or d.get("output") or ""
+        raise ToolError(f"Varyant üretilemedi (HTTP {code}).")
+    out_url = d.get("image_url") or d.get("url") or d.get("result_url") or ""
     if isinstance(out_url, str) and out_url.startswith("data:image/"):
         hdr, b64_part = out_url.split(",", 1)
         ext = "jpg" if "jpeg" in hdr or "jpg" in hdr else ("webp" if "webp" in hdr else "png")
         fname, view_url, dl_url = _save_output_image(base64.b64decode(b64_part), ext)
         return dict(dosya=fname, onizleme_url=view_url, indirme_url=dl_url)
-    if isinstance(out_url, str) and out_url.startswith(("http://", "https://")):
-        c2, _, h2, b2, _ = safe_get(out_url, max_bytes=8_000_000, timeout=20)
-        if c2 < 400 and b2:
-            ct2 = (h2.get("content-type") or "image/png").split(";")[0]
-            ext = "jpg" if "jpeg" in ct2 else ("webp" if "webp" in ct2 else "png")
-            fname, view_url, dl_url = _save_output_image(b2, ext)
-            return dict(dosya=fname, onizleme_url=view_url, indirme_url=dl_url)
     return dict(sonuc=d)
 
 
 def tool_gorsel_iyilestir(ctx, a):
-    src_ref = a.get("gorsel_kaynak", "")
-    if not src_ref:
-        raise ToolError("gorsel_kaynak gerekli.")
-    raw, _ = _read_local_input_image(src_ref)
+    raw, _ = _read_local_input_image(a.get("gorsel_kaynak", ""))
     if str(a.get("mod") or "pillow").strip().lower() == "ai_varyant":
         res = _call_creative_variant(ctx, a.get("baslik", "Malt AI Enhanced"), "data:image/png;base64," + base64.b64encode(raw).decode(), a.get("prompt", ""), fallback_pillow=True)
         res["mod"] = "ai_varyant"
@@ -1133,8 +997,6 @@ def tool_gorsel_iyilestir(ctx, a):
 
 def tool_json_analiz(ctx, a):
     raw = str(a.get("icerik") or "").strip()
-    if not raw:
-        raise ToolError("Analiz edilecek JSON boş.")
     try:
         obj = json.loads(raw)
         return dict(gecerli=True, kok_tip=type(obj).__name__, karakter_sayisi=len(raw))
@@ -1157,20 +1019,6 @@ def tool_rapor_disa_aktar(ctx, a):
     return dict(dosya=fname, format=fmt, indirme_url=f"/assistant/cikti/{fname}?download=1")
 
 
-DANGER = re.compile(
-    r"(yatır|para ?çek|çek\b|öde\b|ödeme|satın|sil\b|kaldır|çıkış|kayıt ol|üye ol|onayla|gönder|bonus ?(al|talep)|talep et|delete|remove|buy|pay|logout|sign.?out|submit|confirm)",
-    re.I,
-)
-CAND_SEL = 'button, [role=button], a[href^="#"], a[href^="javascript:"], [onclick], summary'
-JS_CANDS = """() => [...document.querySelectorAll(%s)].map((el,i)=>{const r=el.getBoundingClientRect(),cs=getComputedStyle(el);
- return {i, tag:el.tagName.toLowerCase(), text:(el.innerText||el.value||el.getAttribute('aria-label')||el.title||'').trim().slice(0,50),
- vis:r.width>0&&r.height>0&&cs.visibility!=='hidden'&&cs.display!=='none', dis:el.disabled===true||el.getAttribute('aria-disabled')==='true',
- inForm:!!el.closest('form'), type:(el.getAttribute('type')||'').toLowerCase()}})""" % json.dumps(CAND_SEL)
-INIT_JS = "window.__mut=0;document.addEventListener('DOMContentLoaded',()=>{new MutationObserver(()=>{window.__mut++}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true})});"
-SCROLL_JS = "async()=>{for(let y=0;y<document.body.scrollHeight;y+=600){window.scrollTo(0,y);await new Promise(r=>setTimeout(r,120))}window.scrollTo(0,0)}"
-_pw_lock = threading.BoundedSemaphore(1)
-
-
 def playwright_ok():
     try:
         import playwright.sync_api  # noqa
@@ -1183,73 +1031,28 @@ def tool_tarayici_testi(ctx, a):
     url = safe_url(a.get("url", ""), scan=True)
     if not playwright_ok():
         raise ToolError("Playwright kurulu değil.")
-    if not _pw_lock.acquire(timeout=20):
-        raise ToolError("Tarayıcı testi meşgul.")
-    try:
-        from playwright.sync_api import sync_playwright
-        res = dict(url=url, hatalar=[], basarisiz_istekler=[], yuklenmeyen_gorseller=[], tiklama=[], mobil_tasma=None, ekran_goruntusu=None)
-        click = a.get("tikla", True)
-        with sync_playwright() as pw:
-            br = pw.chromium.launch(args=["--no-sandbox"])
-            ctxb = br.new_context(viewport={"width": 1366, "height": 800}, locale="tr-TR")
-            ctxb.add_init_script(INIT_JS)
-            page = ctxb.new_page()
-            errs, failed, bad, cnt = [], [], [], dict(req=0, dlg=0)
-            page.on("console", lambda m: errs.append(("konsol", m.text[:160])) if m.type == "error" else None)
-            page.on("pageerror", lambda e: errs.append(("js", str(e)[:160])))
-            page.on("requestfailed", lambda r: failed.append((r.url, str(r.failure)[:50])))
-            page.on("response", lambda r: bad.append((r.url, r.status, r.request.resource_type)) if r.status >= 400 else None)
-            page.on("request", lambda r: cnt.__setitem__("req", cnt["req"] + 1))
-            page.on("dialog", lambda d: (cnt.__setitem__("dlg", cnt["dlg"] + 1), d.dismiss()))
-            resp = page.goto(url, wait_until="load", timeout=25000)
-            res["http_durum"] = resp.status if resp else None
-            page.evaluate(SCROLL_JS)
-            fn = f"{new_id(10)}.png"
-            with contextlib.suppress(Exception):
-                page.screenshot(path=os.path.join(data_dir(), "kanit", fn))
-                res["ekran_goruntusu"] = f"/assistant/kanit/{fn}"
-            if a.get("mobil", True):
-                page.set_viewport_size({"width": 390, "height": 800})
-                page.wait_for_timeout(300)
-                res["mobil_tasma"] = bool(page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2"))
-                page.set_viewport_size({"width": 1366, "height": 800})
-            if click:
-                cands = [c for c in page.evaluate(JS_CANDS) if c["vis"] and not c["dis"] and not DANGER.search(c["text"]) and not (c["inForm"] and c["type"] in ("", "submit"))][:12]
-                for c in cands:
-                    before = dict(url=page.url, mut=page.evaluate("window.__mut||0"), req=cnt["req"], dlg=cnt["dlg"], y=page.evaluate("window.scrollY"), ne=len(errs))
-                    try:
-                        page.locator(CAND_SEL).nth(c["i"]).click(timeout=2500, no_wait_after=True)
-                    except Exception:
-                        continue
-                    page.wait_for_timeout(500)
-                    changed = page.url != before["url"] or page.evaluate("window.__mut||0") > before["mut"] or cnt["req"] > before["req"] or cnt["dlg"] > before["dlg"] or abs(page.evaluate("window.scrollY") - before["y"]) > 40
-                    res["tiklama"].append(dict(oge=f"<{c['tag']}> «{c['text'] or 'metinsiz'}»", sonuc="tepki var" if changed else "tepki yok"))
-                    if changed:
-                        with contextlib.suppress(Exception):
-                            page.goto(url, wait_until="load", timeout=15000)
-            res["hatalar"] = [dict(tur=k, mesaj=m) for k, m in errs[:10]]
-            res["basarisiz_istekler"] = [dict(url=u[:120], durum=s, tur=t) for u, s, t in bad[:10]]
-            br.close()
-        return res
-    finally:
-        _pw_lock.release()
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(args=["--no-sandbox"])
+        page = br.new_page(viewport={"width": 1366, "height": 800}, locale="tr-TR")
+        resp = page.goto(url, wait_until="load", timeout=25000)
+        fn = f"{new_id(10)}.png"
+        page.screenshot(path=os.path.join(data_dir(), "kanit", fn))
+        br.close()
+        return dict(url=url, http_durum=resp.status if resp else None, ekran_goruntusu=f"/assistant/kanit/{fn}")
 
 
 def tool_web_ara(ctx, a):
     if not ctx.serper or not getattr(ctx.serper, "enabled", False):
-        raise ToolError("SERPER_API_KEY/SERPER_API_KEYS yok.")
+        raise ToolError("Serper anahtarı yok.")
     d = ctx.serper.search(str(a.get("sorgu", ""))[:200], num=int(a.get("adet") or 6), timeout=8)
     return dict(sonuclar=[dict(baslik=sanitize(o.get("title", ""))[0], url=o.get("link"), ozet=sanitize(o.get("snippet", ""))[0][:240]) for o in (d.get("organic") or [])[:8]])
 
 
 def tool_derin_arastirma(ctx, a):
     if not ctx.serper or not getattr(ctx.serper, "enabled", False):
-        raise ToolError("SERPER_API_KEY/SERPER_API_KEYS yok.")
-    engine = DeepResearchEngine(
-        search_fn=lambda q_t, n: list((ctx.serper.search(q_t[:200], num=n, timeout=8).get("organic") or [])),
-        fetch_fn=lambda u: _html_to_text(decode_text(*safe_get(u, timeout=8, max_bytes=300_000)[3:5]), 2500)[1],
-        sanitize_fn=sanitize,
-    )
+        raise ToolError("Serper anahtarı yok.")
+    engine = DeepResearchEngine(search_fn=lambda q_t, n: list((ctx.serper.search(q_t[:200], num=n, timeout=8).get("organic") or [])), fetch_fn=lambda u: _html_to_text(decode_text(*safe_get(u, timeout=8, max_bytes=300_000)[3:5]), 2500)[1], sanitize_fn=sanitize)
     return engine.run(str(a.get("sorgu") or ""), num_results=max(1, min(8, int(a.get("adet") or 5))), fetch_top=max(0, min(3, int(a.get("icerik_limiti") or 2)))).to_dict()
 
 
@@ -1270,7 +1073,7 @@ def tool_hafiza_oner(ctx, a):
         raise ToolError("Boş bilgi.")
     x("INSERT INTO mem(sid,text,status,ts) VALUES(?,?,?,?)", (ctx.sid, t, "beklemede", time.time()))
     _MEMORY.add(MemoryItem(layer="long_term", key=ctx.sid, content=t, approved=False, source="agent_proposal"))
-    return dict(durum="Öneri kaydedildi; KULLANICI ONAYLAMADAN hafızaya alınmaz.")
+    return dict(durum="Öneri kaydedildi; onay bekleniyor.")
 
 
 def S(props, req=()):
@@ -1282,15 +1085,15 @@ TOOLS = {
     "site_tara": dict(desc="Sitenin kalite denetimini yapar.", schema=S({"url": STR, "oyun_limiti": {"type": "integer"}, "sms_ucu": STR}, ["url"]), fn=tool_site_tara, confirm=False),
     "site_karsilastir": dict(desc="İki siteyi karşılaştırır.", schema=S({"url_a": STR, "url_b": STR}, ["url_a", "url_b"]), fn=tool_site_karsilastir, confirm=False),
     "tarama_gecmisi": dict(desc="Geçmiş taramaları listeler.", schema=S({"url": STR, "adet": {"type": "integer"}}, ["url"]), fn=tool_tarama_gecmisi, confirm=False),
-    "tarayici_testi": dict(desc="Playwright ile tarayıcı testi yapar.", schema=S({"url": STR, "tikla": {"type": "boolean"}, "mobil": {"type": "boolean"}}, ["url"]), fn=tool_tarayici_testi, confirm=False, needs="playwright"),
+    "tarayici_testi": dict(desc="Playwright ile tarayıcı testi yapar.", schema=S({"url": STR}, ["url"]), fn=tool_tarayici_testi, confirm=False, needs="playwright"),
     "baglanti_kontrol": dict(desc="HTTP durum ve yönlendirme kontrolü.", schema=S({"url": STR}, ["url"]), fn=tool_baglanti_kontrol, confirm=False),
     "sayfa_oku": dict(desc="Sayfa metnini okur.", schema=S({"url": STR}, ["url"]), fn=tool_sayfa_oku, confirm=False),
-    "gorsel_incele": dict(desc="Görsel analizi yapar.", schema=S({"gorsel_url": STR, "oyun_adi": STR, "soru": STR}, ["gorsel_url"]), fn=tool_gorsel_incele, confirm=False),
-    "gorsel_iyilestir": dict(desc="Görseli iyileştirir.", schema=S({"gorsel_kaynak": STR, "mod": STR, "prompt": STR, "baslik": STR, "olcek": {"type": "number"}, "keskinlik": {"type": "number"}, "kontrast": {"type": "number"}, "canlilik": {"type": "number"}}, ["gorsel_kaynak"]), fn=tool_gorsel_iyilestir, confirm=False),
+    "gorsel_incele": dict(desc="Görsel analizi yapar.", schema=S({"gorsel_url": STR, "soru": STR}, ["gorsel_url"]), fn=tool_gorsel_incele, confirm=False),
+    "gorsel_iyilestir": dict(desc="Görseli iyileştirir.", schema=S({"gorsel_kaynak": STR, "mod": STR, "prompt": STR, "baslik": STR}, ["gorsel_kaynak"]), fn=tool_gorsel_iyilestir, confirm=False),
     "json_analiz": dict(desc="JSON doğrular.", schema=S({"icerik": STR}, ["icerik"]), fn=tool_json_analiz, confirm=False),
     "rapor_disa_aktar": dict(desc="Raporu MD/JSON aktarır.", schema=S({"baslik": STR, "format": STR, "icerik": STR}, []), fn=tool_rapor_disa_aktar, confirm=False),
     "web_ara": dict(desc="Serper ile arama yapar.", schema=S({"sorgu": STR, "adet": {"type": "integer"}}, ["sorgu"]), fn=tool_web_ara, confirm=False, needs="serper"),
-    "derin_arastirma": dict(desc="Çok kaynaklı araştırma ve çelişki analizi yapar.", schema=S({"sorgu": STR, "adet": {"type": "integer"}, "icerik_limiti": {"type": "integer"}}, ["sorgu"]), fn=tool_derin_arastirma, confirm=False, needs="serper"),
+    "derin_arastirma": dict(desc="Çok kaynaklı araştırma yapar.", schema=S({"sorgu": STR, "adet": {"type": "integer"}, "icerik_limiti": {"type": "integer"}}, ["sorgu"]), fn=tool_derin_arastirma, confirm=False, needs="serper"),
     "prompt_uret": dict(desc="Görsel prompt üretir.", schema=S({"baslik": STR, "mod": STR, "kalite": STR, "oran": STR, "ton": STR}, ["baslik"]), fn=tool_prompt_uret, confirm=False),
     "varyant_uret": dict(desc="Görsel varyantı üretir (onay gerekir).", schema=S({"baslik": STR, "gorsel_url": STR, "prompt": STR}, ["prompt"]), fn=tool_varyant_uret, confirm=True),
     "hafiza_oner": dict(desc="Hafıza önerisi kaydeder.", schema=S({"bilgi": STR}, ["bilgi"]), fn=tool_hafiza_oner, confirm=False),
@@ -1517,16 +1320,47 @@ def api_webhook():
 @bp.route("/api/assistant/status")
 def api_status():
     cfg = llm_config("MALT_AI")
+    local_ok = OllamaProvider().is_available()
+    mode = "Hybrid" if (cfg and local_ok) else ("Local" if local_ok else ("Cloud" if cfg else "Offline"))
     ctx = Ctx(bp.app, "", "", bp.serper)
+    active_jobs = q("SELECT COUNT(*) FROM job WHERE status IN ('queued','running')", one=True)[0]
     return jsonify(
         token_required=bool(token_value()),
         locked=(not token_value() and env("MALT_AI_ALLOW_ANON") != "1"),
         webhook_hmac=bool(webhook_secret()),
-        modules=dict(model_router=True, webhook_dedup=True, reasoning=True, tool_registry=True, rag=True, research=True, memory=True, local_ollama=OllamaProvider().is_available()),
+        mode=mode,
+        active_jobs=active_jobs,
+        modules=dict(model_router=True, webhook_dedup=True, reasoning=True, tool_registry=True, rag=True, research=True, memory=True, local_ollama=local_ok),
         llm=dict(configured=bool(cfg), provider=cfg and cfg["provider"], model=cfg and cfg["model"], fallback=bool(llm_config("MALT_AI_FB"))),
         scan_hosts=[h for h in env("MALT_AI_SCAN_HOSTS").split(",") if h.strip()],
         tools=[dict(name=n, available=tool_available(n, ctx)[0], reason=tool_available(n, ctx)[1], confirm=t["confirm"]) for n, t in TOOLS.items()],
     )
+
+
+@bp.route("/api/assistant/activity")
+def api_activity():
+    g = guard()
+    if g:
+        return g
+    audits = [dict(ts=r[0], sid=r[1], action=r[2], detail=r[3], approved=r[4]) for r in q("SELECT ts,sid,action,detail,approved FROM audit ORDER BY id DESC LIMIT 30")]
+    scans = [dict(host=r[0], url=r[1], ts=r[2], score=r[3]) for r in q("SELECT hostkey,url,ts,score FROM scan_log ORDER BY id DESC LIMIT 15")]
+    jobs = [dict(id=r[0], conv=r[1], status=r[2], ts=r[3]) for r in q("SELECT id,conv,status,ts FROM job ORDER BY ts DESC LIMIT 15")]
+    return jsonify(audits=audits, scans=scans, jobs=jobs)
+
+
+@bp.route("/api/assistant/reports")
+def api_reports():
+    g = guard()
+    if g:
+        return g
+    folder = os.path.join(data_dir(), "cikti")
+    items = []
+    for fn in sorted(os.listdir(folder), reverse=True):
+        if fn.startswith("rapor_") and fn.endswith((".md", ".json")):
+            fp = os.path.join(folder, fn)
+            if os.path.isfile(fp):
+                items.append(dict(name=fn, format="json" if fn.endswith(".json") else "md", size=os.path.getsize(fp), ts=os.path.getmtime(fp), download_url=f"/assistant/cikti/{fn}?download=1"))
+    return jsonify(items=items[:40], supported_formats=["md", "json"])
 
 
 @bp.route("/api/assistant/alerts")
@@ -1784,84 +1618,224 @@ def widget():
 WIDGET_JS = r"""(function(){if(document.getElementById('malt-ai-fab'))return;
 var a=document.createElement('a');a.id='malt-ai-fab';a.href='/assistant';a.target='malt_ai_workspace';a.rel='noopener noreferrer';
 a.textContent='Malt AI ↗';
-a.style.cssText='position:fixed;right:20px;bottom:20px;z-index:99998;background:#d4af37;color:#0b0e14;border:0;border-radius:999px;padding:13px 22px;font:700 14px Inter,Arial,sans-serif;cursor:pointer;text-decoration:none;box-shadow:0 8px 28px rgba(0,0,0,.45)';
+a.style.cssText='position:fixed;right:20px;bottom:20px;z-index:99998;background:#C6A66A;color:#090A0D;border:0;border-radius:999px;padding:13px 22px;font:700 14px Inter,Arial,sans-serif;cursor:pointer;text-decoration:none;box-shadow:0 10px 30px rgba(0,0,0,.5)';
 document.body.appendChild(a)})();"""
 
-PAGE = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Malt AI Asistanı</title><style>
-:root{--bg:#07090d;--panel:#10141c;--panel2:#151b26;--line:rgba(212,175,55,.18);--gold:#d4af37;--ink:#f5f2e8;--mute:#a4a9b3;--ok:#22c55e;--bad:#ef4444;--warn:#f59e0b}
-*{box-sizing:border-box}html,body{height:100%;margin:0}body{background:var(--bg);color:var(--ink);font:15px/1.6 Inter,Arial,sans-serif}
-.app{display:grid;grid-template-columns:280px 1fr;height:100%}.side{background:#0a0d13;border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;gap:12px;min-height:0}
-.logo{display:flex;gap:10px;align-items:center;font-weight:700;font-size:1.15rem}.mk{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,var(--gold),#a8823a);color:#0b0e14;display:grid;place-items:center;font-weight:800}
-button{font:inherit;cursor:pointer;color:var(--ink)}.btn{background:var(--gold);color:#0b0e14;border:0;border-radius:10px;padding:9px 14px;font-weight:600}.btn.g{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}.btn.sm{padding:6px 10px;font-size:.8rem;text-decoration:none;display:inline-flex;align-items:center;gap:4px}
-.list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:4px}.ci{padding:9px 11px;border-radius:9px;cursor:pointer;font-size:.9rem;color:#cfd5df;display:flex;gap:6px}.ci:hover,.ci.on{background:var(--panel2)}.ci span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.ci b{opacity:0;color:var(--mute)}.ci:hover b{opacity:1}
-.main{display:flex;flex-direction:column;min-height:0;height:100%}.top{padding:12px 20px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:.86rem;color:var(--mute);flex-wrap:wrap}.top-r{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.badge{background:rgba(239,68,68,.18);color:#fca5a5;border:1px solid rgba(239,68,68,.4);border-radius:999px;padding:1px 6px;font-size:.72rem;font-weight:700}
-#banner{display:none;margin:10px 20px 0;padding:10px 14px;border-radius:10px;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.4);color:#fbd38d;font-size:.88rem}
-#msgs{flex:1;overflow:auto;padding:20px 24px;overflow-anchor:none}.w{max-width:1240px;margin:0 auto}.msg{margin:0 0 20px;display:flex}.msg.user{justify-content:flex-end}
-.msg.user .b{background:var(--panel2);border:1px solid var(--line);border-radius:14px 14px 3px 14px;padding:10px 16px;max-width:82%;white-space:pre-wrap;word-break:break-word}
-.msg.ai .b{max-width:100%;min-width:0;width:100%}.b img{max-width:100%;max-height:420px;border-radius:10px;border:1px solid var(--line);display:block;margin:8px 0}
-.steps{margin:4px 0 8px;display:flex;flex-direction:column;gap:4px}.st{font-size:.82rem;color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 11px}.st.ok{border-left:3px solid var(--ok)}.st.err{border-left:3px solid var(--bad)}.st.run{border-left:3px solid var(--gold)}
-.live{color:var(--gold);font-size:.86rem}.cf{background:var(--panel);border:1px solid var(--warn);border-radius:12px;padding:12px;margin:8px 0}.cf pre{white-space:pre-wrap;font-size:.8rem;margin:6px 0}
-.comp{padding:12px 24px 18px}.box{max-width:1240px;margin:0 auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:10px 12px}.box.drag,.box:focus-within{border-color:var(--gold)}
-.att{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.chip{display:inline-flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:.78rem}.chip img{width:26px;height:26px;object-fit:cover;border-radius:4px}
-textarea{width:100%;resize:none;border:0;outline:0;background:none;color:var(--ink);font:inherit;max-height:200px;padding:4px}.row2{display:flex;gap:8px;align-items:center}.sp{flex:1}.hint{font-size:.76rem;color:var(--mute)}
-.clip,.send{width:36px;height:36px;border-radius:50%;border:0;font-weight:800}.clip{border:1px solid var(--line);background:var(--panel2);color:var(--gold)}.send{background:var(--gold);color:#0b0e14}.send.stop{background:var(--bad);color:#fff}
-.mod{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;place-items:center;z-index:9}.mod.on{display:grid}.mb{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;width:min(640px,94vw);max-height:85vh;overflow:auto}
-.mem,.al{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line);font-size:.86rem}.mem span,.al-b{flex:1}.mb input{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;color:var(--ink);font:inherit}
-</style></head><body><div class="app"><aside class="side"><div class="logo"><div class="mk">M</div>Malt AI</div><button class="btn" id="nw">+ Yeni sohbet</button><div class="list" id="list"></div><button class="btn g" id="mm">Hafıza</button></aside>
-<div class="main"><div class="top"><span id="info">Malt AI Çalışma Alanı</span><div class="top-r"><span id="mdl"></span><button class="btn g sm" id="alBtn">Alarmlar <span class="badge" id="alCnt" style="display:none">0</span></button><button class="btn g sm" id="expMd">MD</button><button class="btn g sm" id="expJson">JSON</button></div></div><div id="banner"></div><div id="msgs"><div class="w" id="w"></div></div>
-<div class="comp"><div class="box" id="box"><div class="att" id="att"></div><textarea id="in" rows="2" placeholder="Görsel/dosya sürükle veya ekle, site karşılaştır veya soru sor..."></textarea><div class="row2"><input type="file" id="fl" accept="image/png,image/jpeg,image/webp,.txt,.md,.json,.csv,.log,.py,.js,.html" multiple hidden><button type="button" class="clip" id="up">📎</button><span class="hint">Enter: gönder · Shift+Enter: alt satır</span><span class="sp"></span><button class="send" id="go">↑</button></div></div></div></div></div>
-<div class="mod" id="m1"><div class="mb"><h3 style="margin-top:0">Hafıza</h3><div id="mem"></div><div class="row2" style="margin-top:10px"><input id="mi" placeholder="Not ekleyin"><button class="btn" id="ma">Ekle</button></div><div class="row2" style="margin-top:10px"><button class="btn g" id="mx">Kapat</button></div></div></div>
-<div class="mod" id="m2"><div class="mb"><h3 style="margin-top:0">Webhook Alarmları</h3><div id="alList"></div><div class="row2" style="margin-top:10px"><button class="btn g" id="ax">Kapat</button></div></div></div>
+PAGE = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Malt AI — Hybrid Luxury Workspace</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700&display=swap">
+<style>
+:root{--bg:#090A0D;--panel:#111318;--elev:#181B22;--line:rgba(198,166,106,.2);--gold:#C6A66A;--gold2:#E1C58B;--blue:#5B8CFF;--ink:#F1F2F4;--mute:#9298A5;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--r:14px}
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{background:radial-gradient(circle at 12% 0%,rgba(91,140,255,.07),transparent 36%),var(--bg);color:var(--ink);font:15px/1.6 Inter,Manrope,system-ui,sans-serif}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.shell{display:grid;grid-template-columns:268px 1fr 0px;height:100%;transition:grid-template-columns .22s ease}.shell.side-collapsed{grid-template-columns:68px 1fr 0px}.shell.intel-open{grid-template-columns:268px 1fr 340px}.shell.side-collapsed.intel-open{grid-template-columns:68px 1fr 340px}
+.side{background:rgba(17,19,24,.94);backdrop-filter:blur(12px);border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:10px;min-height:0;overflow:hidden}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 6px}.mark{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,var(--gold2),var(--gold));color:#090A0D;display:grid;place-items:center;font-weight:800;flex:0 0 auto}.brand-t{font-family:Manrope,Inter,sans-serif;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+.side-collapsed .brand-t,.side-collapsed .nav-lbl,.side-collapsed .search-wrap,.side-collapsed .list,.side-collapsed .side-foot-lbl{display:none}
+button,input,select,textarea{font:inherit;color:var(--ink)}.btn{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#090A0D;border:0;border-radius:10px;padding:9px 12px;font-weight:600;cursor:pointer}.btn.g{background:var(--elev);border:1px solid var(--line);color:var(--ink)}.btn.sm{padding:6px 10px;font-size:.8rem;border-radius:8px;text-decoration:none;display:inline-flex;align-items:center;gap:5px}
+.search{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:.85rem}
+.nav{display:flex;flex-direction:column;gap:2px;overflow:auto}.nb{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:9px;background:transparent;border:0;text-align:left;cursor:pointer;color:var(--mute);font-size:.86rem;white-space:nowrap}.nb:hover,.nb.on{background:var(--elev);color:var(--ink)}.nb.on{box-shadow:inset 2px 0 0 var(--gold)}
+.list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:3px;border-top:1px solid var(--line);padding-top:8px}.ci{padding:8px 10px;border-radius:9px;cursor:pointer;font-size:.85rem;color:#cfd5df;display:flex;gap:6px;align-items:center}.ci:hover,.ci.on{background:var(--elev)}.ci span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ci b{opacity:0;color:var(--mute)}.ci:hover b{opacity:1}
+.center{display:flex;flex-direction:column;min-width:0;min-height:0}.top{padding:10px 18px;border-bottom:1px solid var(--line);background:rgba(17,19,24,.82);backdrop-filter:blur(10px);display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}.top-l,.top-r{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pill{font-size:.78rem;padding:4px 10px;border-radius:999px;background:var(--elev);border:1px solid var(--line);color:var(--gold2)}.pill.blue{color:#b7ceff;border-color:rgba(91,140,255,.35)}.badge{background:rgba(239,68,68,.2);color:#fca5a5;border-radius:999px;padding:1px 6px;font-size:.72rem;font-weight:700}
+#banner{display:none;margin:10px 18px 0;padding:10px 14px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);color:#fde68a;font-size:.86rem}
+.view{display:none;flex:1;min-height:0;overflow:auto;padding:20px 24px}.view.on{display:flex;flex-direction:column}#msgs.view.on{display:block;overflow-anchor:none}
+.w{max-width:1120px;margin:0 auto;width:100%}.msg{margin:0 0 18px;display:flex;flex-direction:column}.msg.user{align-items:flex-end}.msg.user .b{background:var(--elev);border:1px solid var(--line);border-radius:14px 14px 3px 14px;padding:11px 16px;max-width:82%;white-space:pre-wrap;word-break:break-word}.msg.ai .b{width:100%;background:rgba(17,19,24,.72);border:1px solid rgba(255,255,255,.06);border-radius:14px;padding:14px 18px}
+.msg-act{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}.msg-act button{background:transparent;border:1px solid rgba(255,255,255,.08);color:var(--mute);border-radius:7px;padding:3px 8px;font-size:.75rem;cursor:pointer}.msg-act button:hover{color:var(--ink);border-color:var(--line)}
+.b pre{background:#090A0D;border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;position:relative}.b code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.86em}.b img{max-width:100%;max-height:420px;border-radius:10px;border:1px solid var(--line);display:block;margin:8px 0}
+.steps{margin:0 0 10px;display:flex;flex-direction:column;gap:4px}.st{font-size:.82rem;color:var(--mute);background:var(--elev);border-radius:8px;padding:6px 11px}.st.ok{border-left:3px solid var(--ok)}.st.err{border-left:3px solid var(--bad)}.st.run{border-left:3px solid var(--gold)}.live{color:var(--gold2);font-size:.84rem;margin-top:6px}
+.cf{background:var(--elev);border:1px solid var(--warn);border-radius:12px;padding:12px;margin:8px 0}.cf pre{white-space:pre-wrap;font-size:.8rem;margin:6px 0}
+.comp{padding:10px 24px 18px;border-top:1px solid rgba(255,255,255,.06);background:rgba(9,10,13,.85)}.box{max-width:1120px;margin:0 auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:10px 14px}.box.drag,.box:focus-within{border-color:var(--gold)}
+.att{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.chip{display:inline-flex;align-items:center;gap:6px;background:var(--elev);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:.78rem}.chip img{width:24px;height:24px;object-fit:cover;border-radius:4px}
+textarea{width:100%;resize:none;border:0;outline:0;background:none;max-height:190px;padding:4px}.row2{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sp{flex:1}.hint{font-size:.76rem;color:var(--mute)}
+.sel{background:var(--elev);border:1px solid var(--line);border-radius:8px;padding:5px 9px;font-size:.8rem;color:var(--ink)}
+.icon-btn{width:34px;height:34px;border-radius:50%;border:1px solid var(--line);background:var(--elev);display:grid;place-items:center;cursor:pointer}.send{width:36px;height:36px;border-radius:50%;border:0;background:linear-gradient(135deg,var(--gold2),var(--gold));color:#090A0D;font-weight:800;cursor:pointer}.send.stop{background:var(--bad);color:#fff}
+.intel{background:rgba(17,19,24,.95);border-left:1px solid var(--line);overflow:hidden;display:flex;flex-direction:column;min-height:0}.intel-tabs{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--line)}.intel-tabs button{background:none;border:0;padding:10px 6px;font-size:.78rem;color:var(--mute);cursor:pointer;border-bottom:2px solid transparent}.intel-tabs button.on{color:var(--gold2);border-bottom-color:var(--gold)}.intel-body{padding:14px;overflow:auto;flex:1;font-size:.85rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px}.card h4{margin:0 0 6px;font-size:.95rem}.row-item{padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06);display:flex;gap:8px;align-items:flex-start;font-size:.84rem}
+.toast{position:fixed;right:20px;bottom:20px;background:var(--elev);border:1px solid var(--gold);color:var(--ink);padding:10px 14px;border-radius:10px;font-size:.84rem;z-index:50;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none}.toast.on{opacity:1;transform:none}
+.drawer-bg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:25}
+@media (max-width:960px){.shell,.shell.side-collapsed,.shell.intel-open,.shell.side-collapsed.intel-open{grid-template-columns:1fr}.side{position:fixed;left:0;top:0;bottom:0;width:276px;z-index:30;transform:translateX(-100%);transition:transform .2s}.shell.mob-side .side{transform:none}.intel{position:fixed;right:0;top:0;bottom:0;width:min(350px,92vw);z-index:30;transform:translateX(100%);transition:transform .2s}.shell.mob-intel .intel{transform:none}.shell.mob-side .drawer-bg,.shell.mob-intel .drawer-bg{display:block}}
+</style></head><body>
+<div class="shell" id="shell">
+  <aside class="side">
+    <div class="brand"><button class="btn g sm" id="sideToggle" title="Menü">☰</button><div class="mk">M</div><span class="brand-t">Malt AI</span></div>
+    <button class="btn" id="nw"><span class="nav-lbl">+ Yeni Sohbet</span></button>
+    <div class="search-wrap"><input class="search" id="qConv" placeholder="Sohbet ara..."></div>
+    <nav class="nav" id="nav">
+      <button class="nb on" data-v="chat">💬 <span class="nav-lbl">Chat Workspace</span></button>
+      <button class="nb" data-v="history">🕘 <span class="nav-lbl">Chat History</span></button>
+      <button class="nb" data-v="projects">📁 <span class="nav-lbl">Projects</span></button>
+      <button class="nb" data-v="knowledge">📚 <span class="nav-lbl">Knowledge Base</span></button>
+      <button class="nb" data-v="memory">🧠 <span class="nav-lbl">Memory</span></button>
+      <button class="nb" data-v="research">🔎 <span class="nav-lbl">Deep Research</span></button>
+      <button class="nb" data-v="agents">🤖 <span class="nav-lbl">Agent Workspace</span></button>
+      <button class="nb" data-v="studio">💻 <span class="nav-lbl">Development Studio</span></button>
+      <button class="nb" data-v="automation">⚡ <span class="nav-lbl">Automation Center</span></button>
+      <button class="nb" data-v="reports">📄 <span class="nav-lbl">Reports</span></button>
+      <button class="nb" data-v="activity">📊 <span class="nav-lbl">System Activity</span></button>
+      <button class="nb" data-v="settings">⚙️ <span class="nav-lbl">Settings</span></button>
+    </nav>
+    <div class="list" id="list"></div>
+  </aside>
+
+  <main class="center">
+    <header class="top">
+      <div class="top-l">
+        <button class="btn g sm" id="mobMenu" style="display:none">☰</button>
+        <span id="viewTitle" style="font-weight:600">Chat Workspace</span>
+        <span class="pill" id="mdl">Bağlanıyor...</span>
+        <span class="pill blue" id="modePill">-</span>
+        <span class="hint" id="jobPill">Aktif iş: 0</span>
+      </div>
+      <div class="top-r">
+        <button class="btn g sm" id="alBtn">Alarmlar <span class="badge" id="alCnt" style="display:none">0</span></button>
+        <button class="btn g sm" id="expMd">MD</button>
+        <button class="btn g sm" id="expJson">JSON</button>
+        <button class="btn g sm" id="intelToggle">Intelligence</button>
+      </div>
+    </header>
+    <div id="banner"></div>
+
+    <section class="view on" id="msgs"><div class="w" id="w"></div></section>
+    <section class="view" id="v-history"><div class="w"><div class="card"><h4>Konuşma Geçmişi</h4><div id="histList"></div></div></div></section>
+    <section class="view" id="v-projects"><div class="w"><div class="grid" id="projGrid"></div></div></section>
+    <section class="view" id="v-knowledge"><div class="w"><div class="card"><h4>Knowledge Base (Oturum Ekleri & RAG)</h4><p class="hint">Sohbete eklenen dosyalar oturum içinde parçalara ayrılır; kalıcı sunucu indeksi henüz ayrı tablo değildir.</p><div id="kbList"></div></div></div></section>
+    <section class="view" id="v-memory"><div class="w"><div class="card"><h4>Onaylı Hafıza Yönetimi</h4><div class="row2" style="margin-bottom:10px"><input class="search" id="mi" placeholder="Yeni onaylı not ekle..."><button class="btn sm" id="ma">Ekle</button></div><div id="mem"></div></div></div></section>
+    <section class="view" id="v-research"><div class="w"><div class="card"><h4>Deep Research Center</h4><div class="row2"><input class="search" id="rq" placeholder="Araştırma konusu veya URL karşılaştırma istemi..."><button class="btn sm" id="rgo">Sohbette Başlat</button></div><p class="hint" style="margin-top:8px">Serper yapılandırıldıysa `derin_arastirma` aracı çoklu kaynak ve çelişki raporu üretir.</p></div></div></section>
+    <section class="view" id="v-agents"><div class="w"><div class="grid" id="agentGrid"></div></div></section>
+    <section class="view" id="v-studio"><div class="w"><div class="card"><h4>Development Studio (Önizleme & Diff)</h4><p class="hint">Canlı depoya doğrudan yazma kapalıdır; eklenen kod dosyalarını inceleyip sohbet üzerinden diff/test isteyebilirsiniz.</p><div id="studioFiles"></div></div></div></section>
+    <section class="view" id="v-automation"><div class="w"><div class="card"><h4>Webhook Alarmları & Temizlik</h4><div class="row2" style="margin-bottom:10px"><button class="btn sm" id="runClean">7 Günlük Artefaktları Temizle</button><button class="btn g sm" id="refAlerts">Yenile</button></div><div id="alList"></div></div></div></section>
+    <section class="view" id="v-reports"><div class="w"><div class="card"><h4>Reporting Center</h4><p class="hint">Backend tarafından üretilen formatlar: MD, JSON (CSV/PDF/HTML üretimi henüz aktif değil).</p><div id="repList"></div></div></div></section>
+    <section class="view" id="v-activity"><div class="w"><div class="grid"><div class="card"><h4>Denetim Kayıtları</h4><div id="actAudit"></div></div><div class="card"><h4>Tarama Geçmişi</h4><div id="actScan"></div></div></div></div></section>
+    <section class="view" id="v-settings"><div class="w"><div class="card"><h4>Oturum & Erişim Ayarları</h4><div class="row2" style="margin-bottom:10px"><input class="search" id="tokInp" placeholder="MALT_AI_TOKEN (sessionStorage)"><button class="btn sm" id="tokSave">Kaydet</button></div><div class="hint" id="sysJson"></div></div></div></section>
+
+    <div class="comp" id="compBar">
+      <div class="box" id="box">
+        <div class="att" id="att"></div>
+        <textarea id="in" rows="2" placeholder="Görsel, JSON, log veya kod sürükle; site tara, karşılaştır veya soru sor..."></textarea>
+        <div class="row2">
+          <input type="file" id="fl" accept="image/png,image/jpeg,image/webp,.txt,.md,.json,.csv,.log,.py,.js,.html" multiple hidden>
+          <button type="button" class="icon-btn" id="up" title="Dosya Ekle">📎</button>
+          <button type="button" class="icon-btn" id="mic" title="Sesli Giriş">🎙</button>
+          <select class="sel" id="modeSel"><option value="chat">Sohbet</option><option value="research">Araştırma</option><option value="audit">Site Denetimi</option></select>
+          <select class="sel" id="toolHint"><option value="">Araç: Otomatik</option><option value="site_tara">site_tara</option><option value="site_karsilastir">site_karsilastir</option><option value="derin_arastirma">derin_arastirma</option><option value="tarayici_testi">tarayici_testi</option></select>
+          <span class="hint">Enter: gönder · Shift+Enter: satır</span>
+          <span class="sp"></span>
+          <button class="send" id="go">↑</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="intel">
+    <div class="intel-tabs" id="itabs">
+      <button class="on" data-t="ctx">Context</button>
+      <button data-t="src">Sources</button>
+      <button data-t="tsk">Tasks</button>
+      <button data-t="mem">Memory</button>
+      <button data-t="sys">Status</button>
+      <button data-t="det">Details</button>
+    </div>
+    <div class="intel-body" id="ibody"></div>
+  </aside>
+</div>
+<div class="drawer-bg" id="drawerBg"></div>
+<div class="toast" id="toast"></div>
 <script>
-const $=s=>document.querySelector(s),esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let sid=localStorage.getItem('malt_sid');if(!sid||!/^[a-f0-9]{32}$/.test(sid)){sid=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');localStorage.setItem('malt_sid',sid)}
-const S={conv:null,msgs:[],busy:false,job:null,stop:false,live:null,files:[],images:[]};
+const S={conv:null,convs:[],msgs:[],busy:false,job:null,stop:false,live:null,files:[],images:[],status:null,alerts:[],itab:'ctx',view:'chat',typingText:''};
+let typeTimer=null;
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('on');clearTimeout(toast._t);toast._t=setTimeout(()=>t.classList.remove('on'),2400)}
+function clearTypeTimer(){if(typeTimer){clearTimeout(typeTimer);typeTimer=null}}
+function animateReply(fullText){return new Promise(resolve=>{clearTypeTimer();const text=String(fullText||'');if(!text||!S.live){resolve(text);return}const words=text.split(/(\s+)/);let idx=0,cur='';function step(){if(!S.live||S.stop){clearTypeTimer();resolve(cur);return}cur+=words.slice(idx,idx+2).join('');idx+=2;S.live.typingText=cur;S.live.stage=idx<words.length?'Yazıyor...':'';render();if(idx>=words.length){clearTypeTimer();resolve(text);return}typeTimer=setTimeout(step,45)}step()})}
 function cleanTok(v){return String(v||'').replace(/[^\x20-\x7E]/g,'').trim()}
 async function api(path,body,method){const h={'X-Session':sid};if(body)h['Content-Type']='application/json';const t=cleanTok(sessionStorage.getItem('malt_tok')||'');if(t)h['X-API-Token']=t;
  let r=await fetch(path,{method:method||(body?'POST':'GET'),headers:h,body:body?JSON.stringify(body):undefined});
  if(r.status===401){const n=prompt('Erişim anahtarı (MALT_AI_TOKEN):');const cn=cleanTok(n);if(cn){sessionStorage.setItem('malt_tok',cn);h['X-API-Token']=cn;r=await fetch(path,{method:method||(body?'POST':'GET'),headers:h,body:body?JSON.stringify(body):undefined})}}
  let j={};try{j=await r.json()}catch(_){}j._status=r.status;return j}
-function md(src){return esc(src).replace(/\n/g,'<br>')}
-function renderAtt(){$('#att').innerHTML=S.images.map(im=>'<div class="chip"><img src="'+esc(im.preview)+'"><span>'+esc(im.name)+'</span></div>').join('')+S.files.map(f=>'<div class="chip"><span>📄 '+esc(f.name)+'</span></div>').join('')}
-async function ingestFiles(list){for(const f of list){if(f.type.startsWith('image/')&&S.images.length<3){const d=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.readAsDataURL(f)});S.images.push({name:f.name,media_type:f.type,b64:d,preview:d})}else if(S.files.length<3){S.files.push({name:f.name,text:(await f.text()).slice(0,40000)})}}renderAtt()}
+function md(src){const parts=String(src||'').split(/(```[\s\S]*?```)/g);return parts.map(p=>{if(p.startsWith('```')){const code=p.replace(/^```[^\n]*\n?/,'').replace(/```$/,'');return '<pre><code>'+esc(code)+'</code></pre>'}return esc(p).replace(/!\[([^\]]*)\]\(([^)]+)\)/g,(_,a,u)=>/^(\/assistant\/|https?:\/\/)/.test(u)?'<img src="'+esc(u)+'" alt="'+esc(a)+'">':'').replace(/\[([^\]]+)\]\(([^)]+)\)/g,(_,t,u)=>/^(\/assistant\/|https?:\/\/)/.test(u)?'<a href="'+esc(u)+'" target="_blank" rel="noopener" style="color:var(--gold2)">'+esc(t)+'</a>':'').replace(/\n/g,'<br>')}).join('')}
+function setView(v){S.view=v;$$('.nb').forEach(b=>b.classList.toggle('on',b.dataset.v===v));$$('.view').forEach(el=>el.classList.remove('on'));const map={chat:'msgs',history:'v-history',projects:'v-projects',knowledge:'v-knowledge',memory:'v-memory',research:'v-research',agents:'v-agents',studio:'v-studio',automation:'v-automation',reports:'v-reports',activity:'v-activity',settings:'v-settings'};$('#'+(map[v]||'msgs')).classList.add('on');$('#compBar').style.display=v==='chat'?'block':'none';$('#viewTitle').textContent=v.toUpperCase();$('#shell').classList.remove('mob-side');if(v==='memory')memLoad();if(v==='automation')loadAlerts();if(v==='reports')loadReports();if(v==='activity')loadActivity();if(v==='agents')renderAgents();if(v==='projects')renderProjects();if(v==='knowledge'||v==='studio')renderFilesPanels();if(v==='settings')renderSettings()}
+$$('.nb').forEach(b=>b.onclick=()=>setView(b.dataset.v));
+$('#sideToggle').onclick=()=>$('#shell').classList.toggle('side-collapsed');
+$('#intelToggle').onclick=()=>{if(window.innerWidth<=960)$('#shell').classList.toggle('mob-intel');else $('#shell').classList.toggle('intel-open');renderIntel()};
+$('#mobMenu').onclick=()=>$('#shell').classList.toggle('mob-side');
+$('#drawerBg').onclick=()=>$('#shell').classList.remove('mob-side','mob-intel');
+function syncMob(){$('#mobMenu').style.display=window.innerWidth<=960?'inline-flex':'none'}syncMob();window.addEventListener('resize',syncMob);
+
+function renderAtt(){$('#att').innerHTML=S.images.map((im,i)=>'<div class="chip"><img src="'+esc(im.preview)+'"><span>'+esc(im.name)+'</span><b data-ri="'+i+'" style="cursor:pointer">×</b></div>').join('')+S.files.map((f,i)=>'<div class="chip"><span>📄 '+esc(f.name)+'</span><b data-rf="'+i+'" style="cursor:pointer">×</b></div>').join('')}
+$('#att').onclick=e=>{if(e.target.dataset.ri!=null){S.images.splice(+e.target.dataset.ri,1);renderAtt()}if(e.target.dataset.rf!=null){S.files.splice(+e.target.dataset.rf,1);renderAtt()}}
+async function ingestFiles(list){for(const f of list){if(f.size>5*1024*1024){toast('Dosya 5MB sınırını aştı: '+f.name);continue}if(f.type.startsWith('image/')&&S.images.length<3){const d=await new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.readAsDataURL(f)});S.images.push({name:f.name,media_type:f.type,b64:d,preview:d})}else if(S.files.length<3){S.files.push({name:f.name,text:(await f.text()).slice(0,40000)})}}renderAtt()}
 $('#up').onclick=()=>$('#fl').click();$('#fl').onchange=async e=>{await ingestFiles([...(e.target.files||[])]);e.target.value=''};
 const box=$('#box');box.addEventListener('dragover',e=>{e.preventDefault();box.classList.add('drag')});box.addEventListener('dragleave',()=>box.classList.remove('drag'));box.addEventListener('drop',async e=>{e.preventDefault();box.classList.remove('drag');if(e.dataTransfer&&e.dataTransfer.files)await ingestFiles([...e.dataTransfer.files])});
-async function loadAlerts(){const r=await api('/api/assistant/alerts');if(r._status!==200)return;const c=$('#alCnt');if(r.open_count>0){c.style.display='inline-block';c.textContent=r.open_count}else c.style.display='none';$('#alList').innerHTML=(r.items||[]).map(a=>'<div class="al"><div class="al-b"><b>'+esc(a.source)+'</b> '+esc(a.message)+'</div>'+(a.status==='open'?'<button class="btn sm" data-ack="'+a.id+'">Kapat</button>':'<span>kapalı</span>')+'</div>').join('')||'<p class="hint">Alarm yok.</p>'}
-$('#alBtn').onclick=async()=>{await loadAlerts();$('#m2').classList.add('on')};$('#ax').onclick=()=>$('#m2').classList.remove('on');
-$('#alList').onclick=async e=>{if(e.target.dataset.ack){await api('/api/assistant/alerts/'+e.target.dataset.ack+'/ack',{},'POST');loadAlerts()}};
-async function downloadExport(fmt){if(!S.conv)return alert('Önce sohbet açın.');const h={'X-Session':sid};const t=cleanTok(sessionStorage.getItem('malt_tok')||'');if(t)h['X-API-Token']=t;const r=await fetch('/api/assistant/export/'+S.conv+'?format='+fmt,{headers:h});if(!r.ok)return alert('Hata');const b=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='malt_ai_'+S.conv+'.'+fmt;a.click()}
-$('#expMd').onclick=()=>downloadExport('md');$('#expJson').onclick=()=>downloadExport('json');
-function render(){let h=S.msgs.map(m=>'<div class="msg '+m.role+'"><div class="b">'+md(m.content)+'</div></div>').join('');
- if(S.live){const L=S.live;h+='<div class="msg ai"><div class="b"><div class="steps">'+L.steps.map(s=>'<div class="st '+s.cls+'">'+esc(s.text)+'</div>').join('')+'</div>'+L.confirms.map(c=>'<div class="cf"><b>Onay:</b> '+esc(c.tool)+'<pre>'+esc(JSON.stringify(c.args,null,1))+'</pre><button class="btn" data-ok="'+c.id+'">Onayla</button> <button class="btn g" data-no="'+c.id+'">Reddet</button></div>').join('')+(L.stage?'<div class="live">● '+esc(L.stage)+'</div>':'')+(L.err?'<p style="color:#fca5a5">'+esc(L.err)+'</p>':'')+'</div></div>'}
- $('#w').innerHTML=h;$('#msgs').scrollTop=$('#msgs').scrollHeight}
-async function convs(){const r=await api('/api/assistant/conversations');$('#list').innerHTML=(r.items||[]).map(c=>'<div class="ci'+(c.id===S.conv?' on':'')+'" data-id="'+c.id+'"><span>'+esc(c.title)+'</span><b data-d="'+c.id+'">x</b></div>').join('')}
-async function openConv(id){const r=await api('/api/assistant/conversation/'+id);if(r._status===200){S.conv=id;S.msgs=r.messages;S.live=null;render();convs()}}
-function newConv(){S.conv=null;S.msgs=[];S.live=null;S.files=[];S.images=[];renderAtt();render();convs()}
-async function send(){if(S.busy){S.stop=true;try{await api('/api/assistant/stop',{job_id:S.job})}catch(_){}S.busy=false;$('#go').textContent='↑';$('#go').classList.remove('stop');return}
- const text=$('#in').value.trim();if(!text&&!S.files.length&&!S.images.length)return;
+$('#mic').onclick=()=>{const SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR)return toast('Tarayıcı sesli girişi desteklemiyor.');const rec=new SR();rec.lang='tr-TR';rec.onresult=ev=>{$('#in').value=($('#in').value+' '+ev.results[0][0].transcript).trim()};rec.start()};
+
+function render(){let h=S.msgs.map((m,i)=>'<div class="msg '+m.role+'"><div class="b">'+md(m.content)+'</div><div class="msg-act"><button data-cp="'+i+'">Kopyala</button>'+(m.role==='assistant'?'<button data-exp="'+i+'">Rapor Yap</button>':'')+'</div></div>').join('');
+ if(S.live){const L=S.live;h+='<div class="msg ai"><div class="b"><div class="steps">'+L.steps.map(s=>'<div class="st '+s.cls+'">'+esc(s.text)+'</div>').join('')+'</div>'+L.confirms.map(c=>'<div class="cf"><b>Onay Gerekli:</b> '+esc(c.tool)+'<pre>'+esc(JSON.stringify(c.args,null,1))+'</pre><button class="btn sm" data-ok="'+c.id+'">Onayla</button> <button class="btn g sm" data-no="'+c.id+'">Reddet</button></div>').join('')+(L.typingText?md(L.typingText):'')+(L.stage?'<div class="live">● '+esc(L.stage)+'</div>':'')+(L.err?'<p style="color:#fca5a5">'+esc(L.err)+'</p>':'')+'</div></div>'}
+ $('#w').innerHTML=h||'<div class="card"><h4>Malt AI Çalışma Alanı</h4><p class="hint">Site denetimi, karşılaştırma, derin araştırma veya dosya analizi başlatabilirsiniz.</p></div>';$('#msgs').scrollTop=$('#msgs').scrollHeight;renderIntel()}
+$('#w').onclick=async e=>{
+ const id=e.target.dataset.ok||e.target.dataset.no;if(id){await api('/api/assistant/confirm',{id,approve:!!e.target.dataset.ok});S.live.confirms=S.live.confirms.filter(c=>c.id!==id);render();return}
+ if(e.target.dataset.cp!=null){navigator.clipboard?.writeText(S.msgs[+e.target.dataset.cp]?.content||'');toast('Kopyalandı');return}
+ if(e.target.dataset.exp!=null){const txt=S.msgs[+e.target.dataset.exp]?.content||'';if(!S.conv)return;const r=await api('/api/assistant/chat',{message:'Bu yanıtı rapor olarak dışa aktar: rapor_disa_aktar aracını kullan.',conv_id:S.conv,files:[{name:'rapor_taslagi.md',text:txt}]});if(r._status===200)toast('Rapor görevi başlatıldı');}
+};
+
+function renderConvs(){const fq=($('#qConv').value||'').toLowerCase();const rows=S.convs.filter(c=>!fq||c.title.toLowerCase().includes(fq));$('#list').innerHTML=rows.map(c=>'<div class="ci'+(c.id===S.conv?' on':'')+'" data-id="'+c.id+'"><span>'+esc(c.title)+'</span><b data-d="'+c.id+'">×</b></div>').join('');$('#histList').innerHTML=rows.map(c=>'<div class="row-item"><span style="flex:1">'+esc(c.title)+'</span><button class="btn g sm" data-open="'+c.id+'">Aç</button></div>').join('')}
+$('#qConv').oninput=renderConvs;
+async function convs(){const r=await api('/api/assistant/conversations');S.convs=r.items||[];renderConvs()}
+async function openConv(id){clearTypeTimer();const r=await api('/api/assistant/conversation/'+id);if(r._status===200){S.conv=id;S.msgs=r.messages;S.live=null;setView('chat');render();convs()}}
+function newConv(){clearTypeTimer();S.conv=null;S.msgs=[];S.live=null;S.files=[];S.images=[];renderAtt();setView('chat');render();convs()}
+function fin(){clearTypeTimer();S.busy=false;const had=S.live&&S.live.err;S.live=had?S.live:null;$('#go').textContent='↑';$('#go').classList.remove('stop');render();convs();loadAlerts();loadStatus()}
+
+async function send(overrideText){if(S.busy){S.stop=true;clearTypeTimer();try{await api('/api/assistant/stop',{job_id:S.job})}catch(_){}fin();return}
+ let text=(overrideText!=null?overrideText:$('#in').value).trim();const toolHint=$('#toolHint').value;const mode=$('#modeSel').value;
+ if(toolHint&&text&&!text.includes(toolHint))text='['+toolHint+' tercih et] '+text;
+ if(mode==='research'&&text&&!/araştır|arastir/i.test(text))text='Derin araştırma yap: '+text;
+ if(!text&&!S.files.length&&!S.images.length)return;
  const sendFiles=[...S.files],sendImages=S.images.map(x=>({name:x.name,media_type:x.media_type,b64:x.b64}));
- $('#in').value='';S.files=[];S.images=[];renderAtt();S.msgs.push({role:'user',content:text||'(ek)'});S.busy=true;S.stop=false;S.live={steps:[],confirms:[],stage:'Başlıyor...',err:''};$('#go').textContent='■';$('#go').classList.add('stop');render();
+ if(overrideText==null)$('#in').value='';S.files=[];S.images=[];renderAtt();S.msgs.push({role:'user',content:text||'(ek)'});S.busy=true;S.stop=false;S.live={steps:[],confirms:[],typingText:'',stage:'Thinking...',err:''};$('#go').textContent='■';$('#go').classList.add('stop');setView('chat');render();
  const r=await api('/api/assistant/chat',{message:text,conv_id:S.conv,files:sendFiles,images:sendImages});
- if(r._status!==200){S.live.err=r.error||'Hata';S.busy=false;$('#go').textContent='↑';$('#go').classList.remove('stop');render();return}
+ if(r._status!==200){S.live.err=r.error||'Hata';S.live.stage='Failed';fin();return}
  S.conv=r.conv_id;S.job=r.job_id;let after=0,done=false;
  while(!done&&!S.stop){await new Promise(z=>setTimeout(z,900));const p=await api('/api/assistant/job/'+S.job+'?after='+after);if(p._status!==200){S.live.err=p.error||'Bağlantı hatası';break}
   for(const e of p.events){after=e.id;
-   if(e.type==='tool_start')S.live.steps.push({id:e.name,text:'Çalışıyor: '+e.name,cls:'run'});
+   if(e.type==='llm'){S.live.stage='Planning / Reasoning (Adım '+e.step+')'}
+   else if(e.type==='tool_start'){S.live.stage='Running Tool: '+e.name;S.live.steps.push({id:e.name,text:'Çalışıyor: '+e.name,cls:'run'})}
    else if(e.type==='tool_end'){const s=[...S.live.steps].reverse().find(x=>x.id===e.name&&x.cls==='run');if(s){s.cls=e.hata?'err':'ok';s.text=(e.hata?'Hata: ':'Tamam: ')+e.name+' ('+e.sure+' sn)'}}
-   else if(e.type==='confirm')S.live.confirms.push(e);
-   else if(e.type==='final'){S.msgs.push({role:'assistant',content:e.text});done=true}
-   else if(e.type==='error'){S.live.err=e.mesaj;done=true}}
+   else if(e.type==='confirm'){S.live.stage='Waiting for Approval';S.live.confirms.push(e)}
+   else if(e.type==='final'){const shown=await animateReply(e.text);S.msgs.push({role:'assistant',content:shown});if(S.live)S.live.typingText='';done=true}
+   else if(e.type==='error'){S.live.err=e.mesaj;S.live.stage='Failed';done=true}}
   render();if(p.status==='done'||p.status==='error')done=true}
- S.busy=false;S.live=S.live&&S.live.err?S.live:null;$('#go').textContent='↑';$('#go').classList.remove('stop');render();convs();loadAlerts()}
-$('#w').onclick=async e=>{const id=e.target.dataset.ok||e.target.dataset.no;if(id){await api('/api/assistant/confirm',{id,approve:!!e.target.dataset.ok});S.live.confirms=S.live.confirms.filter(c=>c.id!==id);render()}};
-$('#go').onclick=send;$('#nw').onclick=newConv;$('#in').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}};
+ fin()}
+$('#go').onclick=()=>send();$('#nw').onclick=newConv;$('#in').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}};
 $('#list').onclick=async e=>{const d=e.target.dataset.d;if(d){e.stopPropagation();await api('/api/assistant/conversation/'+d,null,'DELETE');if(S.conv===d)newConv();else convs();return}const c=e.target.closest('.ci');if(c)openConv(c.dataset.id)};
-async function memLoad(){const r=await api('/api/assistant/memory');$('#mem').innerHTML=(r.items||[]).map(m=>'<div class="mem"><span>'+esc(m.text)+'</span>'+(m.status==='beklemede'?'<button class="btn sm" data-a="'+m.id+'">Onayla</button>':'')+'<button class="btn g sm" data-x="'+m.id+'">Sil</button></div>').join('')||'<p class="hint">Not yok.</p>'}
-$('#mm').onclick=async()=>{await memLoad();$('#m1').classList.add('on')};$('#mx').onclick=()=>$('#m1').classList.remove('on');
+$('#histList').onclick=e=>{if(e.target.dataset.open)openConv(e.target.dataset.open)};
+
+async function downloadExport(fmt){if(!S.conv)return toast('Önce sohbet açın.');const h={'X-Session':sid};const t=cleanTok(sessionStorage.getItem('malt_tok')||'');if(t)h['X-API-Token']=t;const r=await fetch('/api/assistant/export/'+S.conv+'?format='+fmt,{headers:h});if(!r.ok)return toast('Dışa aktarma başarısız.');const b=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='malt_ai_'+S.conv+'.'+fmt;a.click()}
+$('#expMd').onclick=()=>downloadExport('md');$('#expJson').onclick=()=>downloadExport('json');
+
+async function loadAlerts(){const r=await api('/api/assistant/alerts');if(r._status!==200)return;S.alerts=r.items||[];const c=$('#alCnt');if(r.open_count>0){c.style.display='inline-block';c.textContent=r.open_count}else c.style.display='none';$('#alList').innerHTML=S.alerts.map(a=>'<div class="row-item"><div style="flex:1"><b>'+esc(a.source)+'</b> ['+esc(a.level)+'] '+esc(a.message)+'</div>'+(a.status==='open'?'<button class="btn sm" data-ack="'+a.id+'">Kapat</button>':'<span class="hint">kapalı</span>')+'</div>').join('')||'<p class="hint">Alarm yok.</p>'}
+$('#alBtn').onclick=()=>setView('automation');$('#refAlerts').onclick=loadAlerts;
+$('#alList').onclick=async e=>{if(e.target.dataset.ack){await api('/api/assistant/alerts/'+e.target.dataset.ack+'/ack',{},'POST');loadAlerts()}};
+$('#runClean').onclick=async()=>{const r=await api('/api/assistant/cleanup',{days:7});if(r.ok)toast('Temizlenen dosya: '+r.removed)};
+
+async function memLoad(){const r=await api('/api/assistant/memory');$('#mem').innerHTML=(r.items||[]).map(m=>'<div class="row-item"><span style="flex:1">'+esc(m.text)+' <span class="hint">('+esc(m.status)+')</span></span>'+(m.status==='beklemede'?'<button class="btn sm" data-a="'+m.id+'">Onayla</button>':'')+'<button class="btn g sm" data-x="'+m.id+'">Sil</button></div>').join('')||'<p class="hint">Not yok.</p>'}
 $('#ma').onclick=async()=>{const t=$('#mi').value.trim();if(t){await api('/api/assistant/memory',{action:'add',text:t});$('#mi').value='';memLoad()}};
 $('#mem').onclick=async e=>{if(e.target.dataset.a)await api('/api/assistant/memory',{action:'approve',id:+e.target.dataset.a});else if(e.target.dataset.x)await api('/api/assistant/memory',{action:'delete',id:+e.target.dataset.x});memLoad()};
-(async()=>{const s=await api('/api/assistant/status');if(s.locked){$('#banner').style.display='block';$('#banner').textContent='MALT_AI_TOKEN tanımlayın.'}else if(s.llm&&s.llm.configured)$('#mdl').textContent=s.llm.provider+' · '+s.llm.model;convs();loadAlerts();render()})();
+
+async function loadReports(){const r=await api('/api/assistant/reports');$('#repList').innerHTML=(r.items||[]).map(it=>'<div class="row-item"><span style="flex:1"><b>'+esc(it.name)+'</b> <span class="hint">('+it.size+' bayt)</span></span><a class="btn g sm" href="'+esc(it.download_url)+'">İndir</a></div>').join('')||'<p class="hint">Kayıtlı rapor yok.</p>'}
+async function loadActivity(){const r=await api('/api/assistant/activity');if(r._status!==200)return;$('#actAudit').innerHTML=(r.audits||[]).map(a=>'<div class="row-item"><span style="flex:1"><b>'+esc(a.action)+'</b> '+esc(a.detail)+'</span></div>').join('')||'<p class="hint">Kayıt yok.</p>';$('#actScan').innerHTML=(r.scans||[]).map(s=>'<div class="row-item"><span style="flex:1">'+esc(s.host)+' · Puan: '+s.score+'</span></div>').join('')||'<p class="hint">Tarama yok.</p>'}
+function renderAgents(){const tools=(S.status&&S.status.tools)||[];$('#agentGrid').innerHTML=tools.map(t=>'<div class="card"><h4>'+esc(t.name)+'</h4><p class="hint">'+(t.available?'Kullanılabilir':esc(t.reason||'Pasif'))+(t.confirm?' · Onaylı':'')+'</p></div>').join('')}
+function renderProjects(){const hosts=(S.status&&S.status.scan_hosts)||[];$('#projGrid').innerHTML=(hosts.length?hosts:['MALT_AI_SCAN_HOSTS tanımlı değil']).map(h=>'<div class="card"><h4>'+esc(h)+'</h4><p class="hint">İzinli tarama hedefi</p></div>').join('')}
+function renderFilesPanels(){const html=[...S.images.map(x=>'Görsel: '+x.name),...S.files.map(x=>'Dosya: '+x.name)].map(x=>'<div class="row-item">'+esc(x)+'</div>').join('')||'<p class="hint">Aktif oturumda ek dosya yok.</p>';$('#kbList').innerHTML=html;$('#studioFiles').innerHTML=html}
+function renderSettings(){$('#tokInp').value=sessionStorage.getItem('malt_tok')||'';$('#sysJson').textContent=JSON.stringify(S.status||{},null,2)}
+$('#tokSave').onclick=()=>{sessionStorage.setItem('malt_tok',cleanTok($('#tokInp').value));toast('Token kaydedildi');loadStatus()};
+$('#rgo').onclick=()=>{const q=$('#rq').value.trim();if(q)send('Derin araştırma yap: '+q)};
+
+$$('#itabs button').forEach(b=>b.onclick=()=>{$$('#itabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');S.itab=b.dataset.t;renderIntel()});
+function renderIntel(){const el=$('#ibody');if(!el)return;if(S.itab==='ctx')el.innerHTML='<p><b>Konuşma:</b> '+esc(S.conv||'Yeni')+'</p><p class="hint">Ek dosya: '+S.files.length+', Görsel: '+S.images.length+'</p>';else if(S.itab==='src'){const urls=[...new Set([...S.msgs.flatMap(m=>[...(m.content.match(/https?:\/\/[^\s)]+/g)||[])])])];el.innerHTML=urls.map(u=>'<div class="row-item"><a href="'+esc(u)+'" target="_blank" style="color:var(--gold2);word-break:break-all">'+esc(u)+'</a></div>').join('')||'<p class="hint">Kaynak yok.</p>'}else if(S.itab==='tsk')el.innerHTML=S.live?S.live.steps.map(s=>'<div class="st '+s.cls+'">'+esc(s.text)+'</div>').join(''):'<p class="hint">Aktif görev yok.</p>';else if(S.itab==='mem')el.innerHTML='<p class="hint">Yönetim için sol menüdeki Memory sekmesini açın.</p>';else if(S.itab==='sys')el.innerHTML='<pre style="white-space:pre-wrap;font-size:.78rem">'+esc(JSON.stringify(S.status||{},null,2))+'</pre>';else el.innerHTML='<p class="hint">Session: '+esc(sid)+'</p>'}
+
+async function loadStatus(){const s=await api('/api/assistant/status');S.status=s;if(s.locked){$('#banner').style.display='block';$('#banner').textContent='MALT_AI_TOKEN tanımlayın.'}else $('#banner').style.display='none';$('#mdl').textContent=(s.llm&&s.llm.configured)?(s.llm.provider+' · '+s.llm.model):'LLM yok';$('#modePill').textContent=s.mode||'Offline';$('#jobPill').textContent='Aktif iş: '+(s.active_jobs||0)}
+(async()=>{await loadStatus();convs();loadAlerts();render()})()
 </script></body></html>"""
 
 
