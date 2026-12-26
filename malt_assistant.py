@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Malt AI Asistanı - M Control Tower eklentisi (Hybrid Luxury Balanced Workspace, tek dosya).
+Malt AI Asistanı - M Control Tower eklentisi (Hybrid Luxury Balanced Workspace, tek dosya, modüler köprü kancalı).
 
 Kurulum (app.py'nin en altına, `if __name__ == "__main__":` satırından ÖNCE):
     from malt_assistant import register_assistant
@@ -548,6 +548,24 @@ CREATE TABLE IF NOT EXISTS mem(id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT, t
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, sid TEXT, action TEXT, detail TEXT, approved INTEGER);
 CREATE TABLE IF NOT EXISTS scan_log(id INTEGER PRIMARY KEY AUTOINCREMENT, hostkey TEXT, url TEXT, ts REAL, score INTEGER, counts TEXT, issues TEXT);
 CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY, ts REAL, source TEXT, level TEXT, host TEXT, url TEXT, message TEXT, status TEXT, scan_summary TEXT);
+CREATE TABLE IF NOT EXISTS kg_edges(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    src_type TEXT NOT NULL,
+    src_id TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    dst_type TEXT NOT NULL,
+    dst_id TEXT NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kg_src ON kg_edges(src_type, src_id);
+CREATE INDEX IF NOT EXISTS idx_kg_dst ON kg_edges(dst_type, dst_id);
+CREATE TABLE IF NOT EXISTS job_checkpoints(
+    job_id TEXT PRIMARY KEY,
+    stage TEXT NOT NULL,
+    last_event_id INTEGER DEFAULT 0,
+    status TEXT NOT NULL,
+    updated_ts REAL NOT NULL
+);
 """
 _init_lock, _inited = threading.Lock(), set()
 
@@ -585,7 +603,24 @@ def audit(sid, action, detail="", approved=None):
 
 
 def emit(job, typ, **data):
-    x("INSERT INTO event(job,ts,type,data) VALUES(?,?,?,?)", (job, time.time(), typ, json.dumps(data, ensure_ascii=False)))
+    eid = x("INSERT INTO event(job,ts,type,data) VALUES(?,?,?,?)", (job, time.time(), typ, json.dumps(data, ensure_ascii=False)))
+    with contextlib.suppress(Exception):
+        x(
+            """
+            INSERT INTO job_checkpoints(job_id, stage, last_event_id, status, updated_ts)
+            VALUES(?, ?, ?, 'running', ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                stage = excluded.stage,
+                last_event_id = CASE
+                    WHEN excluded.last_event_id >= job_checkpoints.last_event_id
+                    THEN excluded.last_event_id
+                    ELSE job_checkpoints.last_event_id
+                END,
+                updated_ts = excluded.updated_ts
+            """,
+            (job, typ, int(eid or 0), time.time()),
+        )
+    return eid
 
 
 def cleanup_artifacts(max_age_days=7):
@@ -813,6 +848,13 @@ def _html_to_text(html, limit):
     return title, text[:limit]
 
 
+def _link_kg(src_type, src_id, relation, dst_type, dst_id):
+    if not src_id or not dst_id:
+        return
+    with contextlib.suppress(Exception):
+        x("INSERT INTO kg_edges(src_type,src_id,relation,dst_type,dst_id,ts) VALUES(?,?,?,?,?,?)", (src_type, src_id, relation, dst_type, dst_id, time.time()))
+
+
 def tool_site_tara(ctx, a):
     url = safe_url(a.get("url", ""), scan=True)
     limit = max(1, min(15, int(a.get("oyun_limiti") or 8)))
@@ -828,6 +870,8 @@ def tool_site_tara(ctx, a):
         old = set(json.loads(row[2]))
         prev = dict(onceki_tarama=time.strftime("%d.%m.%Y %H:%M", time.localtime(row[0])), onceki_puan=row[1], puan_degisimi=d["score"] - row[1], yeni_sorunlar=sorted(set(issues) - old)[:15], cozulen_sorunlar=sorted(old - set(issues))[:15])
     x("INSERT INTO scan_log(hostkey,url,ts,score,counts,issues) VALUES(?,?,?,?,?,?)", (hk, d.get("url", url), time.time(), d["score"], json.dumps(d.get("counts", {})), json.dumps(issues)))
+    _link_kg("conv", ctx.conv or "", "scanned", "host", hk)
+    _link_kg("host", hk, "scored", "job", ctx.job or "")
     return dict(url=d.get("url"), puan=d["score"], baslik=d.get("headline"), sayimlar=d.get("counts"), bulgular=finds, gorsel_kanit=ev, uygulama_diff=d.get("diff_summary"), kayitli_gecmis_farki=prev or "ilk kayıtlı tarama")
 
 
@@ -1016,6 +1060,7 @@ def tool_rapor_disa_aktar(ctx, a):
     fname = f"rapor_{new_id(8)}.{fmt}"
     with open(os.path.join(data_dir(), "cikti", fname), "w", encoding="utf-8") as f:
         f.write(body[:250_000])
+    _link_kg("conv", ctx.conv or "", "exported", "report", fname)
     return dict(dosya=fname, format=fmt, indirme_url=f"/assistant/cikti/{fname}?download=1")
 
 
@@ -1198,6 +1243,7 @@ def run_job(app, serper, job, sid, conv, text, files, images=None):
             hits = kb.search(text or " ".join(f.get("name", "") for f in files), top_k=4)
             for f in files:
                 user_txt += f"\n\n<kullanici_eki ad=\"{f['name']}\">\n{sanitize(f['text'])[0]}\n</kullanici_eki>"
+                _link_kg("conv", conv or "", "attached", "file", f["name"])
             if hits:
                 user_txt += "\n\n<belge_rag_kesitleri>\n" + "\n".join(f"[{h['source']} #{h['chunk_index']}] {sanitize(h['text'])[0]}" for h in hits)[:5000] + "\n</belge_rag_kesitleri>"
         if images:
@@ -1232,14 +1278,20 @@ def run_job(app, serper, job, sid, conv, text, files, images=None):
         x("INSERT INTO msg(conv,role,content,ts) VALUES(?,?,?,?)", (conv, "assistant", final, time.time()))
         emit(job, "final", text=final, sure=round(time.monotonic() - started, 1))
         x("UPDATE job SET status='done' WHERE id=?", (job,))
+        with contextlib.suppress(Exception):
+            x("UPDATE job_checkpoints SET status='done', stage='final', updated_ts=? WHERE job_id=?", (time.time(), job))
     except LLMError as e:
         emit(job, "error", kod="llm", mesaj=str(e)[:200])
         x("UPDATE job SET status='error' WHERE id=?", (job,))
+        with contextlib.suppress(Exception):
+            x("UPDATE job_checkpoints SET status='error', stage='llm_error', updated_ts=? WHERE job_id=?", (time.time(), job))
     except Exception:
         eid = new_id()
         log.exception("iş hatası [%s]", eid)
         emit(job, "error", kod="internal", mesaj=f"Hata ({eid})")
         x("UPDATE job SET status='error' WHERE id=?", (job,))
+        with contextlib.suppress(Exception):
+            x("UPDATE job_checkpoints SET status='error', stage='internal_error', updated_ts=? WHERE job_id=?", (time.time(), job))
 
 
 # ======================================================================================= HTTP uçları
@@ -1313,18 +1365,19 @@ def api_webhook():
         threading.Thread(target=_bg_scan, args=(alert_id, url), daemon=True).start()
         scan_summary = "tarama_kuyrukta"
     x("INSERT INTO alerts(id,ts,source,level,host,url,message,status,scan_summary) VALUES(?,?,?,?,?,?,?,'open',?)", (alert_id, time.time(), source, level, host, url, msg, scan_summary))
+    if host:
+        _link_kg("host", host, "triggered", "alert", alert_id)
     audit("webhook", "alarm", f"{source} {level} {host or url}")
     return jsonify(ok=True, alert_id=alert_id, auto_scan=auto_scan, duplicate=False), 202
 
 
-@bp.route("/api/assistant/status")
-def api_status():
+def status_payload():
     cfg = llm_config("MALT_AI")
     local_ok = OllamaProvider().is_available()
     mode = "Hybrid" if (cfg and local_ok) else ("Local" if local_ok else ("Cloud" if cfg else "Offline"))
-    ctx = Ctx(bp.app, "", "", bp.serper)
+    ctx = Ctx(getattr(bp, "app", None), "", "", getattr(bp, "serper", None))
     active_jobs = q("SELECT COUNT(*) FROM job WHERE status IN ('queued','running')", one=True)[0]
-    return jsonify(
+    return dict(
         token_required=bool(token_value()),
         locked=(not token_value() and env("MALT_AI_ALLOW_ANON") != "1"),
         webhook_hmac=bool(webhook_secret()),
@@ -1335,6 +1388,11 @@ def api_status():
         scan_hosts=[h for h in env("MALT_AI_SCAN_HOSTS").split(",") if h.strip()],
         tools=[dict(name=n, available=tool_available(n, ctx)[0], reason=tool_available(n, ctx)[1], confirm=t["confirm"]) for n, t in TOOLS.items()],
     )
+
+
+@bp.route("/api/assistant/status")
+def api_status():
+    return jsonify(status_payload())
 
 
 @bp.route("/api/assistant/activity")
@@ -1477,6 +1535,7 @@ def api_chat():
     x("INSERT INTO msg(conv,role,content,ts) VALUES(?,?,?,?)", (conv, "user", stored_msg or "(ek dosya)", time.time()))
     job = new_id(12)
     x("INSERT INTO job(id,conv,sid,status,ts) VALUES(?,?,?,?,?)", (job, conv, sid, "queued", time.time()))
+    x("INSERT OR REPLACE INTO job_checkpoints(job_id,stage,last_event_id,status,updated_ts) VALUES(?,?,?,?,?)", (job, "queued", 0, "queued", time.time()))
     audit(sid, "mesaj", (text or first_label)[:120])
     threading.Thread(target=run_job, args=(bp.app, bp.serper, job, sid, conv, text or "Yüklenen görseli/dosyayı incele.", files, images), daemon=True).start()
     return jsonify(job_id=job, conv_id=conv, uploaded_images=[dict(name=im["name"], url=im["url"]) for im in images])
@@ -1499,7 +1558,9 @@ def api_job(job):
         x("UPDATE job SET status='error' WHERE id=?", (job,))
         emit(job, "error", kod="timeout", mesaj="İşlem zaman aşımına uğradı.")
         status = "error"
-    return jsonify(status=status, events=[dict(id=e[0], type=e[1], **json.loads(e[2])) for e in evs])
+    cp = q("SELECT stage,last_event_id,status,updated_ts FROM job_checkpoints WHERE job_id=?", (job,), one=True)
+    checkpoint = dict(stage=cp[0], last_event_id=cp[1], status=cp[2], updated_ts=cp[3]) if cp else None
+    return jsonify(status=status, checkpoint=checkpoint, events=[dict(id=e[0], type=e[1], **json.loads(e[2])) for e in evs])
 
 
 @bp.route("/api/assistant/confirm", methods=["POST"])
@@ -1841,7 +1902,7 @@ async function loadStatus(){const s=await api('/api/assistant/status');S.status=
 
 # ======================================================================================= kayıt
 def register_assistant(app, serper=None, after_request_widget=True):
-    """Asistanı mevcut Flask uygulamasına bağlar."""
+    """Asistanı mevcut Flask uygulamasına bağlar ve varsa malt_ai.bridge kancasını çalıştırır."""
     if "malt_assistant" in app.blueprints:
         return
     if serper is None:
@@ -1849,6 +1910,18 @@ def register_assistant(app, serper=None, after_request_widget=True):
         serper = getattr(mod, "SERPER_POOL", None)
     bp.app, bp.serper = app, serper
     app.register_blueprint(bp)
+    with contextlib.suppress(Exception):
+        with db():
+            pass
+    try:
+        from malt_ai.bridge import attach_intelligence
+
+        attach_intelligence(app, guard_fn=guard, query_fn=q, exec_fn=x, status_fn=status_payload)
+        log.info("malt_ai.bridge kancası bağlandı.")
+    except ImportError:
+        log.info("malt_ai.bridge bulunamadı; çekirdek modda devam ediliyor.")
+    except Exception:
+        log.exception("malt_ai.bridge kancası bağlanırken hata oluştu; çekirdek mod korunuyor.")
     if after_request_widget:
         @app.after_request
         def _inject(resp):
